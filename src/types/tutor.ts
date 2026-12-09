@@ -97,8 +97,16 @@ export type ChatMessage =
       checkQuestion: CheckQuestion;
       selectedOptionIndex?: number;
       isCorrect?: boolean;
+      /** Options the student picked and got wrong on this stage, oldest first. */
+      wrongPicks?: number[];
       /** Model-written note shown when the student picks a wrong option. */
       feedback?: string;
+      /** Simpler re-teaching of this same stage, after "I did not understand". */
+      simplerExplanation?: string;
+      simplerExample?: string;
+      /** How many times the student asked for it again. */
+      reteachCount?: number;
+      simplerLoading?: boolean;
       generated?: boolean;
     }
   | {
@@ -126,6 +134,8 @@ export interface Conversation {
   generated?: boolean;
   level: SkillLevel;
   days?: number;
+  /** Language the student wrote the topic in: 'hi' for Hindi or Hinglish, 'en' otherwise. */
+  language?: 'en' | 'hi';
   currentStageNumber: number;
   totalStages: number;
   messages: ChatMessage[];

@@ -22,3 +22,17 @@ Routes:
 With no key the server still serves the app; every topic outside the four built-in ones falls back to
 the original demo card. The four built-in topics always use the hand-written content in
 `src/data/mockTutor.ts`, so their flowcharts stay exact.
+
+## Deploy (Cloudflare Workers)
+
+The same routes also run as a Worker (`worker.mjs`) that serves the built app from `./dist`.
+
+```
+npm run build
+npx wrangler deploy                 # publishes https://<name>.<account>.workers.dev
+npx wrangler secret put GROQ_API_KEY
+```
+
+- The key is a Worker secret, never in the bundle and never in the repo.
+- `wrangler.jsonc` serves `./dist` through the `ASSETS` binding with single-page fallback.
+- Live build: https://studyflow.deepak369ai.workers.dev

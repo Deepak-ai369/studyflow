@@ -720,43 +720,67 @@ export const AVAILABLE_TOPICS_LIST: { id: TopicId; title: string; summary: strin
 ];
 
 /**
- * Matches a student's free-text topic request to one of the 4 full mock topics.
- * Returns null when the topic is outside the demo catalog.
+ * Names the built-in topics answer to. A built-in topic is used only when the
+ * student asked for exactly that topic; everything else goes to the model, so a
+ * question like "Python dictionaries" is never swapped for the loops lesson.
  */
-export function matchTopic(input: string): TopicId | null {
-  const q = input.toLowerCase().trim();
+const BUILTIN_ALIASES: Record<TopicId, string[]> = {
+  'python-loops': [
+    'python loops',
+    'python loop',
+    'loops in python',
+    'python for loop',
+    'for loop in python',
+    'python while loop',
+    'while loop in python',
+    'python range function',
+    'range in python',
+  ],
+  recursion: ['recursion', 'recursive function', 'recursive functions', 'what is recursion'],
+  'machine-learning-basics': [
+    'machine learning basics',
+    'machine learning',
+    'ml basics',
+    'what is machine learning',
+  ],
+  'how-http-works': ['how http works', 'http basics', 'what is http', 'http request and response'],
+};
+
+function normalizeTopic(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Matches a student's free-text topic request to one of the 4 built-in topics.
+ *
+ * mode "strict" (used whenever the model is on): only an exact topic name
+ * counts. Anything else returns null and is answered by the model.
+ * mode "loose" (demo mode, no model key): a keyword match, so the four
+ * hand-written topics are still reachable when nothing else can answer.
+ */
+export function matchTopic(input: string, mode: 'strict' | 'loose' = 'strict'): TopicId | null {
+  const q = normalizeTopic(input);
   if (!q) return null;
 
-  if (
-    q.includes('loop') ||
-    q.includes('python') ||
-    q.includes('for ') ||
-    q.includes('while') ||
-    q.includes('range')
-  ) {
+  for (const [id, aliases] of Object.entries(BUILTIN_ALIASES) as [TopicId, string[]][]) {
+    if (aliases.includes(q)) return id;
+  }
+  if (mode === 'strict') return null;
+
+  if (q.includes('loop') || q.includes('python') || q.includes('for ') || q.includes('while') || q.includes('range')) {
     return 'python-loops';
   }
   if (q.includes('recurs') || q.includes('base case') || q.includes('call stack') || q.includes('factorial')) {
     return 'recursion';
   }
-  if (
-    q.includes('machine learning') ||
-    q === 'ml' ||
-    q.includes('ml ') ||
-    q.includes('ai') ||
-    q.includes('overfit') ||
-    q.includes('training')
-  ) {
+  if (q.includes('machine learning') || q === 'ml' || q.includes('ml ') || q.includes('ai') || q.includes('overfit') || q.includes('training')) {
     return 'machine-learning-basics';
   }
-  if (
-    q.includes('http') ||
-    q.includes('web') ||
-    q.includes('status code') ||
-    q.includes('404') ||
-    q.includes('client') ||
-    q.includes('server')
-  ) {
+  if (q.includes('http') || q.includes('web') || q.includes('status code') || q.includes('404') || q.includes('client') || q.includes('server')) {
     return 'how-http-works';
   }
 
@@ -792,7 +816,7 @@ export function buildPlanMessage(
     role: 'tutor-plan',
     topicId,
     topicTitle: topic.title,
-    intro: `Here is your ${stages.length}-stage plan for ${topic.title}${paceNote} (${level}). ${levelHint} Click any stage chip below anytime, or work through Stage 1 first:`,
+    intro: `Here is your ${stages.length}-stage plan for ${topic.title}${paceNote} (${level}). ${levelHint} Each stage opens once you answer the check question in the stage before it. Start with Stage 1:`,
     stages,
   };
 }
@@ -851,11 +875,9 @@ export function buildCompletionMessage(
  */
 export function createSeedConversations(): Conversation[] {
   const now = Date.now();
+  // Every seeded stage starts unanswered: a green "Correct!" is only ever
+  // earned by the student answering the check question in this session.
   const pyStage1 = buildStageMessage('python-loops', 1, 'New to this');
-  if (pyStage1.role === 'tutor-stage') {
-    pyStage1.selectedOptionIndex = pyStage1.checkQuestion.correctIndex;
-    pyStage1.isCorrect = true;
-  }
 
   return [
     {

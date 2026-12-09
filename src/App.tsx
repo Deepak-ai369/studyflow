@@ -27,11 +27,14 @@ import {
 import { TodayView } from './components/TodayView';
 import {
   AiStage,
+  PriorMistake,
   aiAvailable,
   generateFeedback,
   generatePlan,
+  generateReteach,
   generateStage,
 } from './lib/tutorApi';
+import { detectLanguage, simplerFromText } from './utils/language';
 import {
   DailyState,
   FOCUS_MINUTES,
@@ -48,8 +51,24 @@ import {
 } from './utils/daily';
 
 const STORAGE_KEY = 'studyflow_conversations_v2';
+const SEED_FIX_KEY = 'studyflow_seed_answers_cleared_v1';
 
 const isBuiltinTopic = (id: string | null): id is TopicId => !!id && id in MOCK_TOPICS;
+
+/** Old builds shipped a sample chat already marked correct. Clear that once. */
+function clearUnearnedSeedAnswers(list: Conversation[]): Conversation[] {
+  return list.map((conv) => {
+    if (!conv.id.startsWith('seed-')) return conv;
+    return {
+      ...conv,
+      messages: conv.messages.map((m) =>
+        m.role === 'tutor-stage' && typeof m.selectedOptionIndex === 'number' && !m.generated
+          ? { ...m, selectedOptionIndex: undefined, isCorrect: undefined, feedback: undefined }
+          : m
+      ),
+    };
+  });
+}
 
 function loadInitialConversations(): Conversation[] {
   try {
@@ -57,7 +76,12 @@ function loadInitialConversations(): Conversation[] {
     if (raw) {
       const parsed = JSON.parse(raw) as Conversation[];
       if (Array.isArray(parsed)) {
-        return dedupeConversations(parsed);
+        let list = dedupeConversations(parsed);
+        if (!localStorage.getItem(SEED_FIX_KEY)) {
+          list = clearUnearnedSeedAnswers(list);
+          localStorage.setItem(SEED_FIX_KEY, '1');
+        }
+        return list;
       }
     }
   } catch {
@@ -197,6 +221,48 @@ export default function App() {
     generated: true,
   });
 
+  /** Wrong answers from earlier stages, so the tutor can pick them up. */
+  const collectMistakes = (conv: Conversation, beforeStage: number): PriorMistake[] =>
+    conv.messages
+      .filter(
+        (m): m is Extract<ChatMessage, { role: 'tutor-stage' }> =>
+          m.role === 'tutor-stage' &&
+          m.stageNumber < beforeStage &&
+          ((m.wrongPicks?.length ?? 0) > 0 ||
+            (typeof m.selectedOptionIndex === 'number' && m.isCorrect === false))
+      )
+      .map((m) => {
+        const pick =
+          m.wrongPicks && m.wrongPicks.length
+            ? m.wrongPicks[m.wrongPicks.length - 1]
+            : (m.selectedOptionIndex as number);
+        return {
+          stageTitle: m.stageTitle,
+          prompt: m.checkQuestion.prompt,
+          chosen: m.checkQuestion.options[pick] ?? '',
+          correct: m.checkQuestion.options[m.checkQuestion.correctIndex] ?? '',
+        };
+      });
+
+  /** A stage opens only once the stage before it has had its check question answered. */
+  const stageUnlocked = (conv: Conversation, stageNumber: number): boolean => {
+    if (stageNumber <= 1) return true;
+    const prev = conv.messages.find(
+      (m) => m.role === 'tutor-stage' && m.stageNumber === stageNumber - 1
+    );
+    return (
+      !!prev &&
+      prev.role === 'tutor-stage' &&
+      (typeof prev.selectedOptionIndex === 'number' || (prev.wrongPicks?.length ?? 0) > 0)
+    );
+  };
+
+  const highestUnlockedStage = (conv: Conversation): number => {
+    let n = 1;
+    while (n < conv.totalStages && stageUnlocked(conv, n + 1)) n += 1;
+    return n;
+  };
+
   /** Next stage of a model-generated chat: ask the server, then append it. */
   const openAiStage = async (conv: Conversation, stageNumber: number) => {
     const planMsg = conv.messages.find((m) => m.role === 'tutor-plan');
@@ -213,6 +279,8 @@ export default function App() {
         totalStages: conv.totalStages,
         stageTitle,
         days: conv.days,
+        language: conv.language,
+        priorMistakes: collectMistakes(conv, stageNumber),
       });
       if (!stage) throw new Error('no stage');
       setConversations((prev) =>
@@ -266,6 +334,7 @@ export default function App() {
       return;
     }
 
+    const language = detectLanguage(rawTopicText);
     const key = `ai:${rawTopicText.trim().toLowerCase()}`;
     const existing = conversations.find((c) => c.topicId === key && c.level === level);
     if (existing) {
@@ -290,6 +359,7 @@ export default function App() {
       topicTitle: rawTopicText,
       level,
       days,
+      language,
       currentStageNumber: 1,
       totalStages: 4,
       updatedAt: Date.now(),
@@ -303,7 +373,7 @@ export default function App() {
     setBusy(true);
 
     try {
-      const plan = await generatePlan(rawTopicText, level, days);
+      const plan = await generatePlan(rawTopicText, level, days, language);
       if (!plan || !plan.stages?.length) throw new Error('no plan');
       const planMsg: ChatMessage = {
         id: `plan-${Date.now()}`,
@@ -333,6 +403,7 @@ export default function App() {
         totalStages: plan.stages.length,
         stageTitle: plan.stages[0]?.title,
         days,
+        language,
       });
       if (!stage) throw new Error('no stage');
       appendMessage(id, aiStageMessage(key, 1, stage));
@@ -351,13 +422,17 @@ export default function App() {
     }
   };
 
-  const createConversationForTopic = (
+  const createConversationForTopic = async (
     rawTopicText: string,
     level: SkillLevel,
     days?: number,
     explicitTopicId?: TopicId
   ) => {
-    const matchedTopicId = explicitTopicId ?? matchTopic(rawTopicText);
+    // With a model on the server, only an exact built-in topic name uses the
+    // hand-written lesson. Everything else is a real question for the model.
+    const ready = explicitTopicId ? true : await aiAvailable();
+    const matchedTopicId =
+      explicitTopicId ?? matchTopic(rawTopicText, ready ? 'strict' : 'loose');
 
     // Anything outside the built-in set goes to the model when a key is configured.
     if (!matchedTopicId) {
@@ -396,6 +471,7 @@ export default function App() {
         topicId: matchedTopicId,
         level,
         days,
+        language: detectLanguage(rawTopicText),
         currentStageNumber: 1,
         totalStages: topic.stages.length,
         updatedAt: Date.now(),
@@ -415,6 +491,7 @@ export default function App() {
         topicId: null,
         level,
         days,
+        language: detectLanguage(rawTopicText),
         currentStageNumber: 0,
         totalStages: 0,
         updatedAt: Date.now(),
@@ -432,17 +509,19 @@ export default function App() {
   const openTopicStage = (topicId: TopicId, stageNumber: number) => {
     const conv = conversations.find((c) => c.topicId === topicId) ?? null;
     if (!conv) {
-      createConversationForTopic(MOCK_TOPICS[topicId].title, 'New to this', undefined, topicId);
+      void createConversationForTopic(MOCK_TOPICS[topicId].title, 'New to this', undefined, topicId);
       return;
     }
     setActiveConversationId(conv.id);
     setView('chat');
     if (window.innerWidth < 768) setSidebarOpen(false);
+    // Never jump past an unanswered check question: open the furthest stage allowed.
+    const openAt = stageUnlocked(conv, stageNumber) ? stageNumber : highestUnlockedStage(conv);
     const exists = conv.messages.some(
-      (m) => m.role === 'tutor-stage' && m.stageNumber === stageNumber
+      (m) => m.role === 'tutor-stage' && m.stageNumber === openAt
     );
     if (!exists) {
-      const msg = buildStageMessage(topicId, stageNumber, conv.level);
+      const msg = buildStageMessage(topicId, openAt, conv.level);
       setConversations((prev) =>
         prev.map((c) =>
           c.id === conv.id ? { ...c, updatedAt: Date.now(), messages: [...c.messages, msg] } : c
@@ -451,7 +530,7 @@ export default function App() {
     }
     window.setTimeout(() => {
       document
-        .getElementById(`stage-card-${stageNumber}`)
+        .getElementById(`stage-card-${openAt}`)
         ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 150);
   };
@@ -461,17 +540,19 @@ export default function App() {
     level: SkillLevel,
     days?: number
   ) => {
-    createConversationForTopic(topicText, level, days);
+    void createConversationForTopic(topicText, level, days);
   };
 
   const handlePickSuggestedTopic = (topicId: TopicId, title: string) => {
     const level = activeConversation?.level ?? 'New to this';
     const days = activeConversation?.days;
-    createConversationForTopic(title, level, days, topicId);
+    void createConversationForTopic(title, level, days, topicId);
   };
 
   const handleSelectPlanStage = (stageNumber: number) => {
     if (!activeConversation || !activeConversation.topicId) return;
+    // Locked: the check question of the stage before it has not been answered yet.
+    if (!stageUnlocked(activeConversation, stageNumber)) return;
 
     const existing = activeConversation.messages.find(
       (m) => m.role === 'tutor-stage' && m.stageNumber === stageNumber
@@ -528,10 +609,12 @@ export default function App() {
           messages: conv.messages.map((msg) => {
             if (msg.id !== messageId || msg.role !== 'tutor-stage') return msg;
             if (typeof msg.selectedOptionIndex === 'number') return msg;
+            const right = optionIndex === msg.checkQuestion.correctIndex;
             return {
               ...msg,
               selectedOptionIndex: optionIndex,
-              isCorrect: optionIndex === msg.checkQuestion.correctIndex,
+              isCorrect: right,
+              wrongPicks: right ? msg.wrongPicks : [...(msg.wrongPicks ?? []), optionIndex],
             };
           }),
         };
@@ -556,6 +639,7 @@ export default function App() {
         options: target.checkQuestion.options,
         chosen: optionIndex,
         correctIndex: target.checkQuestion.correctIndex,
+        language: activeConversation.language,
       }).then((res) => {
         if (!res?.feedback) return;
         const note = res.feedback;
@@ -591,6 +675,68 @@ export default function App() {
           }),
         };
       })
+    );
+  };
+
+  /** "I did not understand": teach this same stage again, more simply, in place. */
+  const handleExplainAgain = async (messageId: string) => {
+    if (!activeConversation) return;
+    const conv = activeConversation;
+    const target = conv.messages.find((m) => m.id === messageId);
+    if (!target || target.role !== 'tutor-stage') return;
+
+    const attempt = (target.reteachCount ?? 0) + 1;
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id !== conv.id
+          ? c
+          : {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === messageId && m.role === 'tutor-stage'
+                  ? { ...m, simplerLoading: true, reteachCount: attempt }
+                  : m
+              ),
+            }
+      )
+    );
+
+    let simpler: { explanation: string; example?: string } | null = null;
+    if (!isBuiltinTopic(conv.topicId)) {
+      simpler = await generateReteach({
+        topic: conv.topicTitle ?? conv.title,
+        level: conv.level,
+        stageTitle: target.stageTitle,
+        explanation: target.simplerExplanation ?? target.explanation,
+        question: target.checkQuestion.prompt,
+        language: conv.language,
+        attempt,
+      });
+    }
+
+    const fallback = simplerFromText(target.explanation, target.codeExample);
+    const text =
+      simpler?.explanation ??
+      (attempt > 1 ? `Slower again, only these lines matter:\n\n${fallback}` : fallback);
+
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id !== conv.id
+          ? c
+          : {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === messageId && m.role === 'tutor-stage'
+                  ? {
+                      ...m,
+                      simplerExplanation: text,
+                      simplerExample: simpler?.example,
+                      simplerLoading: false,
+                    }
+                  : m
+              ),
+            }
+      )
     );
   };
 
@@ -806,6 +952,7 @@ export default function App() {
                 onSelectPlanStage={handleSelectPlanStage}
                 onAnswerQuestion={handleAnswerQuestion}
                 onRetryQuestion={handleRetryQuestion}
+                onExplainAgain={handleExplainAgain}
                 onNextStage={handleNextStage}
                 onPickSuggestedTopic={handlePickSuggestedTopic}
                 onStartNewChat={handleNewChat}

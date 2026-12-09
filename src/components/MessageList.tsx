@@ -3,6 +3,8 @@ import {
   ArrowRight,
   CheckCircle2,
   GraduationCap,
+  HelpCircle,
+  Lock,
   Sparkles,
   XCircle,
 } from 'lucide-react';
@@ -15,6 +17,7 @@ interface MessageListProps {
   onSelectPlanStage: (stageNumber: number) => void;
   onAnswerQuestion: (messageId: string, optionIndex: number) => void;
   onRetryQuestion: (messageId: string) => void;
+  onExplainAgain: (messageId: string) => void;
   onNextStage: (currentStageNumber: number) => void;
   onPickSuggestedTopic: (topicId: TopicId, title: string) => void;
   onStartNewChat: () => void;
@@ -27,6 +30,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onSelectPlanStage,
   onAnswerQuestion,
   onRetryQuestion,
+  onExplainAgain,
   onNextStage,
   onPickSuggestedTopic,
   onStartNewChat,
@@ -35,6 +39,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   // Track which stages have already been taught and which ones are answered right
   const taughtStageNumbers = new Set<number>();
   const correctStageNumbers = new Set<number>();
+  const answeredStageNumbers = new Set<number>();
   let latestStageNumber = 0;
 
   messages.forEach((m) => {
@@ -42,6 +47,9 @@ export const MessageList: React.FC<MessageListProps> = ({
       taughtStageNumbers.add(m.stageNumber);
       if (m.stageNumber > latestStageNumber) {
         latestStageNumber = m.stageNumber;
+      }
+      if (typeof m.selectedOptionIndex === 'number' || (m.wrongPicks?.length ?? 0) > 0) {
+        answeredStageNumbers.add(m.stageNumber);
       }
       if (m.isCorrect) {
         correctStageNumbers.add(m.stageNumber);
@@ -94,23 +102,39 @@ export const MessageList: React.FC<MessageListProps> = ({
                     const isOpened = taughtStageNumbers.has(chip.stageNumber);
                     const isSolved = correctStageNumbers.has(chip.stageNumber);
                     const isCurrent = chip.stageNumber === latestStageNumber;
+                    // Stage N opens only after the check question of stage N-1 is answered.
+                    const isLocked =
+                      chip.stageNumber > 1 && !answeredStageNumbers.has(chip.stageNumber - 1);
 
                     return (
                       <button
                         key={chip.stageNumber}
                         type="button"
+                        disabled={isLocked}
+                        aria-disabled={isLocked}
+                        title={
+                          isLocked
+                            ? `Answer the check question in stage ${chip.stageNumber - 1} first`
+                            : undefined
+                        }
                         onClick={() => onSelectPlanStage(chip.stageNumber)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6d7cff] ${
-                          isSolved
-                            ? 'bg-[#3fae6a]/12 border-[#3fae6a]/50 text-[#7fe0a3] hover:bg-[#3fae6a]/20'
-                            : isCurrent
-                              ? 'bg-[#6d7cff]/15 border-[#6d7cff]/60 text-[#e8eaf2] hover:bg-[#6d7cff]/25'
-                              : isOpened
-                                ? 'bg-[#1a1a24] border-[#343442] text-[#e8eaf2] hover:border-[#6d7cff]/50'
-                                : 'bg-[#0d0d12] border-[#26262e] text-[#8a8fa3] hover:text-[#e8eaf2] hover:border-[#3c3c4a]'
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6d7cff] ${
+                          isLocked
+                            ? 'bg-[#0d0d12] border-[#26262e] text-[#5a5f70] cursor-not-allowed'
+                            : isSolved
+                              ? 'bg-[#3fae6a]/12 border-[#3fae6a]/50 text-[#7fe0a3] hover:bg-[#3fae6a]/20 cursor-pointer'
+                              : isCurrent
+                                ? 'bg-[#6d7cff]/15 border-[#6d7cff]/60 text-[#e8eaf2] hover:bg-[#6d7cff]/25 cursor-pointer'
+                                : isOpened
+                                  ? 'bg-[#1a1a24] border-[#343442] text-[#e8eaf2] hover:border-[#6d7cff]/50 cursor-pointer'
+                                  : 'bg-[#0d0d12] border-[#26262e] text-[#8a8fa3] hover:text-[#e8eaf2] hover:border-[#3c3c4a] cursor-pointer'
                         }`}
                       >
-                        {isSolved && <CheckCircle2 className="w-3.5 h-3.5 text-[#3fae6a]" />}
+                        {isLocked ? (
+                          <Lock className="w-3.5 h-3.5" />
+                        ) : (
+                          isSolved && <CheckCircle2 className="w-3.5 h-3.5 text-[#3fae6a]" />
+                        )}
                         <span>{chip.shortLabel}</span>
                       </button>
                     );
@@ -166,6 +190,35 @@ export const MessageList: React.FC<MessageListProps> = ({
                     <pre className="rounded-xl bg-[#0a0a0d] border border-[#26262e] px-3.5 py-3 text-xs sm:text-[13px] font-mono text-[#cfd5f5] overflow-x-auto leading-relaxed">
                       <code>{msg.codeExample}</code>
                     </pre>
+                  )}
+
+                  {/* Not clear? Explain the same stage again, right here. */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => onExplainAgain(msg.id)}
+                      disabled={msg.simplerLoading}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#343442] bg-[#181822] text-xs font-medium text-[#c8ccd9] hover:border-[#6d7cff]/60 hover:text-[#e8eaf2] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6d7cff]"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5" />
+                      {msg.simplerLoading ? 'Explaining again…' : 'I did not understand'}
+                    </button>
+                  </div>
+
+                  {msg.simplerExplanation && (
+                    <div className="rounded-xl border border-[#6d7cff]/40 bg-[#6d7cff]/10 px-3.5 py-3 space-y-2">
+                      <p className="text-xs font-semibold text-[#a9b1ff]">
+                        Same stage, explained again
+                      </p>
+                      <p className="text-sm text-[#e4e7f4] leading-relaxed whitespace-pre-line">
+                        {msg.simplerExplanation}
+                      </p>
+                      {msg.simplerExample && (
+                        <p className="text-sm text-[#c8ccd9] leading-relaxed whitespace-pre-line">
+                          {msg.simplerExample}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
 

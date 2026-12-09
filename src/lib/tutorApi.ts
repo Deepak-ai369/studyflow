@@ -26,6 +26,13 @@ export interface AiStage {
   checkQuestion: AiCheckQuestion;
 }
 
+export interface PriorMistake {
+  stageTitle: string;
+  prompt: string;
+  chosen: string;
+  correct: string;
+}
+
 let cachedHealth: boolean | null = null;
 
 /** Is a model configured on the server? Cached after the first answer. */
@@ -61,8 +68,8 @@ async function post<T>(route: string, body: unknown, timeoutMs = 45000): Promise
   }
 }
 
-export function generatePlan(topic: string, level: string, days?: number) {
-  return post<AiPlan>('/api/tutor/plan', { topic, level, days });
+export function generatePlan(topic: string, level: string, days?: number, language?: 'en' | 'hi') {
+  return post<AiPlan>('/api/tutor/plan', { topic, level, days, language });
 }
 
 export function generateStage(args: {
@@ -72,8 +79,23 @@ export function generateStage(args: {
   totalStages: number;
   stageTitle?: string;
   days?: number;
+  language?: 'en' | 'hi';
+  priorMistakes?: PriorMistake[];
 }) {
   return post<AiStage>('/api/tutor/stage', args);
+}
+
+/** Teach the same stage again, more simply, in the same chat. */
+export function generateReteach(args: {
+  topic: string;
+  level: string;
+  stageTitle: string;
+  explanation: string;
+  question?: string;
+  language?: 'en' | 'hi';
+  attempt?: number;
+}) {
+  return post<{ explanation: string; example?: string }>('/api/tutor/reteach', args);
 }
 
 export function generateFeedback(args: {
@@ -83,6 +105,7 @@ export function generateFeedback(args: {
   options: string[];
   chosen: number;
   correctIndex: number;
+  language?: 'en' | 'hi';
 }) {
   return post<{ feedback: string }>('/api/tutor/feedback', args);
 }
