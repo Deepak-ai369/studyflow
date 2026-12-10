@@ -1,0 +1,192 @@
+export const LEVELS = ['New to this', 'Know the basics', 'Comfortable'];
+export const LANGUAGES = ['auto', 'en', 'hi', 'hinglish'];
+export const ASSESSMENTS = ['not_assessed', 'incorrect', 'partial', 'adequate'];
+export const GLYPHS = [
+  'plant','leaf','sun','water','gas','chloroplast','sugar','oxygen','root',
+  'battery','bulb','switch','resistor','cell','nucleus','heart','lungs','brain',
+  'gear','chip','computer','server','database','cloud','person','book','code',
+  'formula','object','decision','memory','network','magnet','wave','atom','text',
+];
+const PHASES = ['CHECKPOINT','DRAW','TRANSFER','COMPLETE','PAUSED'];
+const obj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const keys = (v, required, optional = []) => obj(v) && required.every(k => Object.hasOwn(v,k)) && Object.keys(v).every(k => required.includes(k) || optional.includes(k));
+export const text = (v, max, min = 1) => typeof v === 'string' && v.length <= max && v.trim().length >= min && !/[\r\n\u0000-\u001f]/u.test(v);
+const list = (v, n, max) => Array.isArray(v) && v.length === n && v.every(x => text(x,max));
+const int = (v,min,max) => Number.isInteger(v) && v >= min && v <= max;
+const id = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,20}$/.test(v);
+const num = v => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e6;
+
+export function validDiagram(d) {
+  if (!obj(d)) return false;
+  if (d.layout === 'plot') {
+    return keys(d,['layout','xLabel','yLabel','points','mode']) && text(d.xLabel,28) && text(d.yLabel,28) &&
+      ['line','points'].includes(d.mode) && Array.isArray(d.points) && d.points.length >= 2 && d.points.length <= 16 &&
+      d.points.every(p => Array.isArray(p) && p.length === 2 && p.every(num)) &&
+      (d.mode !== 'line' || d.points.every((p,i) => !i || p[0] > d.points[i-1][0]));
+  }
+  if (d.layout === 'circuit') {
+    return keys(d,['layout','battery','load','loadLabel','switch']) && text(d.battery,24) && text(d.loadLabel,24) &&
+      ['bulb','resistor'].includes(d.load) && ['open','closed','none'].includes(d.switch);
+  }
+  if (!keys(d,['layout','nodes','links']) || !['focus','sequence','cycle','compare'].includes(d.layout) ||
+      !Array.isArray(d.nodes) || !Array.isArray(d.links)) return false;
+  const n = d.nodes.length;
+  if (n < 2 || n > (d.layout === 'focus' ? 5 : 4) || (d.layout === 'cycle' && n < 3) || (d.layout === 'compare' && n !== 2)) return false;
+  if (!d.nodes.every(v => keys(v,['id','kind','label'],['note']) && id(v.id) && GLYPHS.includes(v.kind) && text(v.label,32) && (!Object.hasOwn(v,'note') || text(v.note,36)))) return false;
+  const ids = d.nodes.map(v => v.id);
+  if (new Set(ids).size !== n) return false;
+  if (d.links.length !== (d.layout === 'compare' ? 0 : d.layout === 'cycle' ? n : n-1)) return false;
+  if (!d.links.every(l => keys(l,['from','to'],['label']) && ids.includes(l.from) && ids.includes(l.to) && l.from !== l.to && (!Object.hasOwn(l,'label') || text(l.label,22)))) return false;
+  if (d.layout === 'focus') {
+    const other = d.links.map(l => l.from === ids[0] ? l.to : l.to === ids[0] ? l.from : null);
+    return !other.includes(null) && new Set(other).size === n-1;
+  }
+  if (d.layout === 'compare') return true;
+  return d.links.every((l,i) => l.from === ids[i] && l.to === ids[(i+1)%n]);
+}
+export function validScene(s) {
+  return keys(s,['caption','diagram']) && text(s.caption,125) && !/[?？]/u.test(s.caption) && validDiagram(s.diagram);
+}
+const scenes = (v,n) => Array.isArray(v) && v.length === n && v.every(validScene);
+const question = v => text(v,200);
+const feedback = v => text(v,160);
+export function createState({topic,goal='Understand the idea',level='New to this',language='auto'}) {
+  if (!text(topic,200) || !text(goal,200) || !LEVELS.includes(level) || !LANGUAGES.includes(language)) throw new Error('Invalid lesson setup.');
+  return {version:2,topic:topic.trim(),goal:goal.trim(),level,language,plan:[],criteria:[],phase:'CHECKPOINT',checkpoint:0,passed:[false,false],representation:null,transfer:false,attempts:0,revision:0,lastQuestion:'',drawingTask:'',lastFeedback:''};
+}
+export function validState(s) {
+  if (!keys(s,['version','topic','goal','level','language','plan','criteria','phase','checkpoint','passed','representation','transfer','attempts','revision','lastQuestion','drawingTask','lastFeedback']) ||
+    s.version !== 2 || !text(s.topic,200) || !text(s.goal,200) || !LEVELS.includes(s.level) || !LANGUAGES.includes(s.language) ||
+    !list(s.plan,3,60) || !list(s.criteria,2,200) || !PHASES.includes(s.phase) || !int(s.checkpoint,0,1) ||
+    !Array.isArray(s.passed) || s.passed.length !== 2 || !s.passed.every(v => typeof v === 'boolean') ||
+    ![null,'sketch','description'].includes(s.representation) || typeof s.transfer !== 'boolean' || !int(s.attempts,0,1000) || !int(s.revision,1,10000) ||
+    !text(s.lastQuestion,200,0) || !text(s.drawingTask,200,0) || !text(s.lastFeedback,160,0)) return false;
+  if (s.passed[1] && !s.passed[0]) return false;
+  if (s.phase === 'PAUSED') return true;
+  if (s.phase === 'CHECKPOINT') return !!s.lastQuestion && !s.passed[1] && s.passed[0] === (s.checkpoint === 1) && !s.representation && !s.transfer && (s.checkpoint === 0 || !!s.drawingTask);
+  if (!s.passed.every(Boolean) || !s.drawingTask || s.checkpoint !== 1) return false;
+  if (s.phase === 'DRAW') return !s.representation && !s.transfer && !s.lastQuestion;
+  if (s.phase === 'TRANSFER') return !!s.representation && !s.transfer && !!s.lastQuestion;
+  return !!s.representation && s.transfer && !s.lastQuestion;
+}
+
+// The student draws freehand, then supplies semantic labels and directed links.
+// Raw strokes are retained on the client. Only labels/relations reach the model.
+export function validDrawing(d) {
+  if (!keys(d,['strokes','nodes','edges']) || !Array.isArray(d.strokes) || !Array.isArray(d.nodes) || !Array.isArray(d.edges) ||
+    d.strokes.length < 1 || d.strokes.length > 40 || d.nodes.length < 2 || d.nodes.length > 12 || d.edges.length < 1 || d.edges.length > 20) return false;
+  let total = 0, visible = false;
+  for (const stroke of d.strokes) {
+    if (!Array.isArray(stroke) || stroke.length < 2 || stroke.length > 250 || !stroke.every(p => Array.isArray(p) && p.length === 2 && p.every(v => int(v,0,1000)))) return false;
+    total += stroke.length;
+    if (stroke.some(p => p[0] !== stroke[0][0] || p[1] !== stroke[0][1])) visible = true;
+  }
+  if (!visible || total > 2500) return false;
+  if (!d.nodes.every(n => keys(n,['id','label','x','y']) && id(n.id) && text(n.label,48) && int(n.x,0,1000) && int(n.y,0,1000))) return false;
+  const ids = d.nodes.map(n => n.id);
+  if (new Set(ids).size !== ids.length) return false;
+  const used = new Set();
+  return d.edges.every(e => {
+    if (!keys(e,['from','to','label']) || !ids.includes(e.from) || !ids.includes(e.to) || e.from === e.to || !text(e.label,48)) return false;
+    const k = `${e.from}:${e.to}`;
+    if (used.has(k)) return false;
+    used.add(k); return true;
+  });
+}
+export function validInput(i) {
+  if (!obj(i)) return false;
+  if (i.kind === 'skip') return keys(i,['kind']);
+  if (i.kind === 'start' || i.kind === 'help') return keys(i,['kind'],i.kind === 'help' ? ['context'] : []) && (!i.context || validScene(i.context));
+  if (i.kind === 'answer' || i.kind === 'description') return keys(i,['kind','text']) && typeof i.text === 'string' && i.text.trim().length > 0 && i.text.length <= 2000;
+  if (i.kind === 'doubt') return keys(i,['kind','text'],['context']) && typeof i.text === 'string' && i.text.trim().length > 0 && i.text.length <= 1000 && (!i.context || validScene(i.context));
+  return i.kind === 'diagram' && keys(i,['kind','diagram']) && validDrawing(i.diagram);
+}
+export function operation(s,i) {
+  if (i.kind === 'start') return 'start';
+  if (i.kind === 'skip') throw new Error('Pause by leaving the lesson; skipping cannot earn evidence.');
+  if (s.phase === 'PAUSED') throw new Error('This lesson is paused. Start a new lesson when appropriate.');
+  if (i.kind === 'help' || i.kind === 'doubt') return s.phase === 'DRAW' ? 'drawHelp' : s.phase === 'TRANSFER' ? 'transferHelp' : 'help';
+  if (s.phase === 'CHECKPOINT' && i.kind === 'answer') return s.checkpoint === 0 ? 'check1' : 'check2';
+  if (s.phase === 'DRAW' && ['diagram','description'].includes(i.kind)) return 'draw';
+  if (s.phase === 'TRANSFER' && i.kind === 'answer') return 'transfer';
+  throw new Error('That action does not fit this lesson stage.');
+}
+
+// Exact per-operation reply contracts. Teaching scenes never contain questions.
+// In a batch, the one question belongs to a later checkpoint, not to a scene.
+export function suitableReply(op,r) {
+  if (!obj(r)) return false;
+  if (r.safetyPause === true) return keys(r,['safetyPause','feedback']) && feedback(r.feedback);
+  if (op === 'start') return keys(r,['plan','criteria','scenes','question']) && list(r.plan,3,60) && list(r.criteria,2,200) && scenes(r.scenes,3) && question(r.question);
+  if (op === 'help') return keys(r,['scene']) && validScene(r.scene);
+  if (op === 'drawHelp' || op === 'transferHelp') return keys(r,['feedback']) && feedback(r.feedback);
+  if (!ASSESSMENTS.includes(r.assessment) || !feedback(r.feedback)) return false;
+  const pass = r.assessment === 'adequate';
+  if (op === 'check1' || op === 'check2') {
+    if (!pass) return keys(r,['assessment','feedback','scene','question']) && validScene(r.scene) && question(r.question);
+    if (op === 'check1') return keys(r,['assessment','feedback','scenes','question','drawingTask']) && scenes(r.scenes,2) && question(r.question) && text(r.drawingTask,200);
+    return keys(r,['assessment','feedback']);
+  }
+  if (op === 'draw') return pass ? keys(r,['assessment','feedback','question']) && question(r.question) : keys(r,['assessment','feedback']);
+  if (op === 'transfer') return pass ? keys(r,['assessment','feedback','scene','nextSteps']) && validScene(r.scene) && list(r.nextSteps,3,100) : keys(r,['assessment','feedback','question']) && question(r.question);
+  return false;
+}
+
+export function transition(s,i,op,r) {
+  if (!suitableReply(op,r)) throw new Error('Invalid model reply.');
+  const next = {...s,passed:[...s.passed],revision:s.revision+1};
+  let message;
+  if (r.safetyPause) {
+    // A pause during the very first turn has no real plan yet. Supply neutral
+    // placeholders solely to maintain the persisted state shape, never teach them.
+    if (op === 'start') { next.plan = ['Paused','Paused','Paused']; next.criteria = ['Not assessed','Not assessed']; }
+    next.phase = 'PAUSED'; next.lastQuestion = ''; next.lastFeedback = r.feedback;
+    return {state:next,message:{kind:'safety',feedback:r.feedback}};
+  }
+  if (op === 'start') {
+    next.plan = [...r.plan]; next.criteria = [...r.criteria]; next.lastQuestion = r.question;
+    message = {kind:'batch',scenes:r.scenes};
+  } else if (op === 'help' || op === 'drawHelp' || op === 'transferHelp') {
+    // No assessment, attempt, checkpoint or question mutation on help.
+    message = op === 'help' ? {kind:'help',scene:r.scene} : {kind:'help',feedback:r.feedback};
+  } else {
+    const pass = r.assessment === 'adequate';
+    next.lastFeedback = r.feedback;
+    next.attempts = pass ? 0 : Math.min(1000,s.attempts+1);
+    if (op === 'check1' || op === 'check2') {
+      if (!pass) {
+        next.lastQuestion = r.question;
+        message = {kind:'reteach',scene:r.scene,feedback:r.feedback};
+      } else if (op === 'check1') {
+        next.passed[0] = true; next.checkpoint = 1; next.lastQuestion = r.question; next.drawingTask = r.drawingTask;
+        message = {kind:'batch',scenes:r.scenes,feedback:r.feedback};
+      } else {
+        next.passed[1] = true; next.phase = 'DRAW'; next.lastQuestion = '';
+        message = {kind:'draw',feedback:r.feedback};
+      }
+    } else if (op === 'draw') {
+      if (pass) {
+        next.representation = i.kind === 'diagram' ? 'sketch' : 'description';
+        next.phase = 'TRANSFER'; next.lastQuestion = r.question;
+        message = {kind:'transfer',feedback:r.feedback};
+      } else if (next.attempts >= 3) {
+        // Three tries at the drawing is enough. Move on with the
+        // application question so a student is never trapped in a loop.
+        next.representation = i.kind === 'diagram' ? 'sketch' : 'description';
+        next.phase = 'TRANSFER';
+        next.lastQuestion = `In one sentence: what would happen to this process in ${next.topic} if one of the parts you missed stopped working?`;
+        message = {kind:'transfer',feedback:r.feedback};
+      } else message = {kind:'draw',feedback:r.feedback};
+    } else if (op === 'transfer') {
+      if (pass) {
+        next.transfer = true; next.phase = 'COMPLETE'; next.lastQuestion = '';
+        message = {kind:'recap',scene:r.scene,feedback:r.feedback,nextSteps:r.nextSteps};
+      } else {
+        next.lastQuestion = r.question;
+        message = {kind:'transfer',feedback:r.feedback};
+      }
+    }
+  }
+  if (!validState(next)) throw new Error('Invalid next lesson state.');
+  return {state:next,message};
+}

@@ -1,0 +1,20 @@
+// Replaces the active tutor response, input, session and diagram types.
+export type Level = 'New to this'|'Know the basics'|'Comfortable';
+export type Language = 'auto'|'en'|'hi'|'hinglish';
+export const GLYPHS = ['plant','leaf','sun','water','gas','chloroplast','sugar','oxygen','root','battery','bulb','switch','resistor','cell','nucleus','heart','lungs','brain','gear','chip','computer','server','database','cloud','person','book','code','formula','object','decision','memory','network','magnet','wave','atom','text'] as const;
+export type GlyphKind = typeof GLYPHS[number];
+export type Node = {id:string;kind:GlyphKind;label:string;note?:string};
+export type Link = {from:string;to:string;label?:string};
+export type SemanticDiagram = {layout:'focus'|'sequence'|'cycle'|'compare';nodes:Node[];links:Link[]};
+export type PlotDiagram = {layout:'plot';xLabel:string;yLabel:string;points:[number,number][];mode:'line'|'points'};
+export type CircuitDiagram = {layout:'circuit';battery:string;load:'bulb'|'resistor';loadLabel:string;switch:'open'|'closed'|'none'};
+export type Diagram = SemanticDiagram|PlotDiagram|CircuitDiagram;
+export type Scene = {caption:string;diagram:Diagram};
+export type Setup = {topic:string;goal:string;level:Level;language:Language};
+export type State = Setup & {version:2;plan:string[];criteria:string[];phase:'CHECKPOINT'|'DRAW'|'TRANSFER'|'COMPLETE'|'PAUSED';checkpoint:0|1;passed:[boolean,boolean];representation:null|'sketch'|'description';transfer:boolean;attempts:number;revision:number;lastQuestion:string;drawingTask:string;lastFeedback:string};
+export type Point = [number,number];
+export type Drawing = {strokes:Point[][];nodes:{id:string;label:string;x:number;y:number}[];edges:{from:string;to:string;label:string}[]};
+export type Input = {kind:'start'|'skip'}|{kind:'answer'|'description';text:string}|{kind:'diagram';diagram:Drawing}|{kind:'help';context?:Scene}|{kind:'doubt';text:string;context?:Scene};
+export type Message = {kind:'batch';scenes:Scene[];feedback?:string}|{kind:'reteach';scene:Scene;feedback:string}|{kind:'draw'|'transfer'|'safety';feedback:string}|{kind:'recap';scene:Scene;feedback:string;nextSteps:string[]}|{kind:'help';scene?:Scene;feedback?:string};
+export type Turn = {state:State;message:Message;provider:{id:string;model:string}};
+export type Session = {id:string;state:State;message:Exclude<Message,{kind:'help'}>;cursor:number;provider:Turn['provider'];help?:Extract<Message,{kind:'help'}>;drawing?:Drawing;description?:string;notebook?:Scene[];updated:number};

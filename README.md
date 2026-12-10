@@ -1,74 +1,130 @@
 # StudyFlow
 
-An open-source AI tutor for students in classes 9-12 learning coding and AI, built as a chat.
+An open-source AI tutor for students in classes 9-12 learning coding and AI. The student names a
+topic, the tutor writes a short plan, then teaches one idea at a time: a diagram first, a short
+explanation, then a question.
 
-A chat list on the left, one lesson on the right. The tutor teaches a single step at a time: a short
-explanation, a code example, and one "check yourself" question before it moves on. Ask about any
-topic and it writes the plan and the lesson itself.
+Live demo: https://studyflow-tutor.deepak369ai.workers.dev
 
-![StudyFlow AI tutor](docs/ai-tutor.png)
+![A finished StudyFlow lesson](docs/studyflow.png)
 
-## What is in here
+## What it does
 
-- **Chat-style tutor.** A plan of 4 stages, then one stage at a time with a check question. A wrong
-  answer turns red, says why, and lets the student try again.
-- **Any topic, written by the model.** Topics outside the built-in set go to the model for the plan,
-  each stage, and the note on a wrong answer.
-- **Four built-in topics** with hand-drawn flowcharts (Python loops, Recursion, Machine learning
-  basics, How HTTP works), so the app is useful with no key at all.
-- **Today view.** A daily plan built from the next unfinished stage of each topic, a streak, and a
-  25 minute focus timer that keeps counting while the student reads.
-- **Your progress.** Stages completed per topic, with a bar.
-- **Demo mode.** With no model key the app still runs, on the built-in topics only.
+- **Setup.** Topic, goal, how familiar the student is with it (New to this, Know the basics,
+  Comfortable), and a teaching language (Automatic, English, हिन्दी, Hinglish).
+- **A three-step plan** for the topic, written by the model and shown at the top. The step in
+  progress is marked as the lesson moves.
+- **Diagrams before words.** Each scene is one idea drawn in the browser from a small JSON spec:
+  focus, sequence, cycle or compare layouts, plots, and simple series circuits. No image model and
+  no stock pictures.
+- **Checkpoint questions** come after the teaching, in the model's own words. An answer is marked
+  right, partly right or wrong with a one-line reason. A wrong answer gets the same idea taught a
+  different way before the question comes back.
+- **Draw it yourself.** The draw stage gives the student a blank notebook and asks them to draw the
+  relationship and label it. The tutor checks the labels and the links between them.
+- **Recap.** The lesson ends with an application question and a small visual recap of the whole idea.
+- **Saved on the device.** Lessons live in the browser's localStorage and can be reopened later.
+  Nothing is stored on a server and there are no accounts.
+- **Safety stop.** If a student writes about serious danger, self-harm or abuse, the tutor stops the
+  lesson and points them to a trusted person or emergency help instead of teaching.
 
-![Today view](docs/today.png)
+## How it works
 
-## Run it
+`src/` is the front end, React 19 and TypeScript built with Vite.
 
-You need Node 18 or newer, and one OpenAI-compatible model endpoint. Groq's free plan is the easiest.
+| File | What it does |
+| --- | --- |
+| `src/App.tsx` | Lesson setup and the app shell |
+| `src/components/TutorChat.tsx` | The lesson view: scenes, questions, the answer box |
+| `src/components/MessageList.tsx` | Renders the messages of a turn |
+| `src/components/FlowchartSvg.tsx` | Draws a diagram spec as SVG |
+| `src/components/DiagramEditor.tsx` | The draw-it-yourself notebook |
+| `src/hooks/useTutorSession.ts` | Requests, local session storage, page turning |
+| `src/lib/activeTutorApi.ts` | Client for the tutor routes |
+| `src/studyflow.css` | All of the styling |
+
+`server/` is the tutor itself. Both runtimes share it.
+
+| File | What it does |
+| --- | --- |
+| `server/tutor.mjs` | The three routes, the validate-and-retry loop, one retry per turn |
+| `server/learningState.mjs` | The lesson state machine and its validation |
+| `server/systemPrompt.mjs` | The teaching prompt: scenes, diagram schema, marking rules, safety |
+| `server/promptBuilder.mjs` | What to ask the model at each phase |
+| `server/providers.mjs` | Model transport and fallback |
+
+The model is asked for one JSON object per turn and its answer is checked against a schema before
+anything reaches the student. A malformed reply is asked for once more, then the turn fails with a
+readable message instead of breaking the lesson.
+
+Models: Gemini first (`gemini-3.5-flash-lite`, `gemini-flash-lite-latest`, `gemini-4-hydrogen`), with
+Groq (`openai/gpt-oss-120b`) as the fallback when a Gemini call fails or times out. The list is in
+`server/providers.mjs`. Keys are read on the server and never reach the browser.
+
+## Run it locally
+
+You need Node 18 or newer.
 
 ```bash
 npm install
 npm run build
-
-# the key goes in the environment, never in the browser
-export STUDYFLOW_API_KEY=gsk_...
-npm start          # http://localhost:8080
+export GEMINI_API_KEY=...     # or GROQ_API_KEY
+npm start                     # http://127.0.0.1:8080
 ```
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `STUDYFLOW_API_KEY` | none | Key for the model endpoint. Without it the app runs in demo mode. |
-| `STUDYFLOW_API_KEY_FILE` | none | Read the key from a file instead, for a mounted secret. |
-| `STUDYFLOW_API_URL` | `https://api.groq.com/openai/v1` | Any OpenAI-compatible endpoint (Groq, Ollama, vLLM). |
-| `STUDYFLOW_MODEL` | `openai/gpt-oss-120b` | Model name at that endpoint. |
-| `PORT` | `8080` | Port the server listens on. |
+| `GEMINI_API_KEY` or `GOOGLE_API_KEY` | none | Gemini key, tried first |
+| `GROQ_API_KEY` | none | Groq key, used as the fallback |
+| `STUDYFLOW_API_KEY` | none | Older name for the Groq key, still read by `server.mjs` |
+| `STUDYFLOW_API_KEY_FILE` | none | Read the Groq key from a file instead of the environment |
+| `PORT` | `8080` | Port the local server listens on |
 
-`npm run dev` starts Vite alone; the API routes live in `server.mjs`, so either build and run
-`npm start`, or point a dev proxy at a running server.
+Without a key the app still loads and the setup form works; a lesson turn comes back with an error
+message instead of a lesson. `npm run dev` starts Vite alone for front-end work.
 
-## How it works
+## Deploy it on Cloudflare Workers
 
-- `server.mjs` is a dependency-free Node server. It serves the built front end and exposes four
-  routes: `GET /api/tutor/health`, `POST /api/tutor/plan`, `POST /api/tutor/stage` and
-  `POST /api/tutor/feedback`.
-- Each route builds a prompt, calls the model, parses the JSON, and checks the shape (four options,
-  one correct index, a stage title, and so on). If the shape is wrong it asks once more, then gives up
-  with a clean error. A 429 from the provider becomes "the free quota is busy", not a crash.
-- The key stays inside the server process. The browser calls the routes and never sees it.
-- The front end is React with Vite and Tailwind. `src/lib/tutorApi.ts` is the client for those routes.
-  Everything else is local: conversations, streaks and study time live in `localStorage`.
-- Built-in topics keep their hand-written content in `src/data/mockTutor.ts`. Everything else is
-  generated, so generated stages have no flowchart.
+`wrangler.jsonc` deploys `worker.mjs` with `dist/` as static assets and a rate limit of 10 requests
+a minute per IP on `POST /api/tutor/turn`.
+
+```bash
+npm run build
+npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put GROQ_API_KEY     # optional fallback
+npx wrangler deploy
+```
+
+## Routes
+
+| Route | Returns |
+| --- | --- |
+| `GET /api/tutor/health` | `{"ok":true,"version":2}` |
+| `GET /api/tutor/providers` | `{"default":"gemini","available":{"gemini":true,"groq":true}}` |
+| `POST /api/tutor/turn` | `{"state":...,"message":...,"provider":...}` for one student turn |
+
+`POST /api/tutor/turn` takes the setup (`topic`, `goal`, `level`, `language`) plus either
+`{"input":{"kind":"start"}}` or the previous `state` and the student's input. Answers, help
+requests, drawings and the final application question all go through the same route.
+
+## Tests
+
+```bash
+npm test
+```
+
+Ten tests over the turn endpoint and the state machine, with a stubbed model, so no network or key
+is needed.
 
 ## Limits
 
-- Generated topics do not appear in "Your progress" or in the daily plan yet, because both use a fixed
-  stage count per built-in topic.
-- One multiple-choice question per stage. No free-text answers, no file uploads.
-- Free model tiers have daily limits; the app shows a retry message when they are hit.
-- Lesson text is written by a model, so check anything important. Nothing is stored on a server and
-  the app collects no personal data.
+- Free model tiers are slow and small: a turn takes about 15 to 25 seconds and daily quotas run out.
+  The app says so when a turn fails rather than hanging.
+- The lesson is written by a model, so it can be wrong. Check anything that matters.
+- A lesson is one topic at a time and one question per checkpoint. No file uploads, no accounts,
+  no teacher dashboard.
+- For classroom use, check the model provider's age rules and the local consent rules for minors.
+  In India that is the DPDP Act.
 
 ## License
 

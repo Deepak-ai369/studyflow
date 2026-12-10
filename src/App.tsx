@@ -1,834 +1,128 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, PanelLeft } from 'lucide-react';
-import { ChatInputArea } from './components/ChatInputArea';
-import { MessageList } from './components/MessageList';
-import { Sidebar } from './components/Sidebar';
-import {
-  AVAILABLE_TOPICS_LIST,
-  MOCK_TOPICS,
-  buildCompletionMessage,
-  buildDemoOnlyMessage,
-  buildPlanMessage,
-  buildStageMessage,
-  createSeedConversations,
-  matchTopic,
-} from './data/mockTutor';
-import {
-  ChatMessage,
-  Conversation,
-  SkillLevel,
-  TopicId,
-} from './types/tutor';
-import {
-  currentStageOf,
-  dedupeConversations,
-  progressByTopic,
-} from './utils/progress';
-import { TodayView } from './components/TodayView';
-import {
-  AiStage,
-  aiAvailable,
-  generateFeedback,
-  generatePlan,
-  generateStage,
-} from './lib/tutorApi';
-import {
-  DailyState,
-  FOCUS_MINUTES,
-  PlanItem,
-  addSeconds,
-  addStage,
-  buildDailyPlan,
-  formatClock,
-  lastWeek,
-  loadDaily,
-  saveDaily,
-  streakOf,
-  todayLog,
-} from './utils/daily';
+// Replaces the application shell, topic setup and local conversation sidebar.
+import {useState} from 'react';
+import type {FormEvent} from 'react';
+import TutorChat from './components/TutorChat';
+import {useTutorSession} from './hooks/useTutorSession';
+import type {Language,Level,Setup} from './types/activeTutor';
+import './studyflow.css';
 
-const STORAGE_KEY = 'studyflow_conversations_v2';
+const LEVELS:Level[]=['New to this','Know the basics','Comfortable'];
+const LANGUAGES:{value:Language;label:string}[]=[
+  {value:'auto',label:'Automatic'},
+  {value:'en',label:'English'},
+  {value:'hi',label:'हिन्दी'},
+  {value:'hinglish',label:'Hinglish'}
+];
+const EXAMPLES=['Photosynthesis','How a CPU works','Ohm’s law','Recursion'];
 
-const isBuiltinTopic = (id: string | null): id is TopicId => !!id && id in MOCK_TOPICS;
+function LessonSetup({initialTopic,busy,error,onStart}:{initialTopic:string;busy:boolean;error:string;onStart:(setup:Setup)=>Promise<void>}){
+  const [topic,setTopic]=useState(initialTopic);
+  const [goal,setGoal]=useState('Understand the idea');
+  const [level,setLevel]=useState<Level>('New to this');
+  const [language,setLanguage]=useState<Language>('auto');
 
-function loadInitialConversations(): Conversation[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Conversation[];
-      if (Array.isArray(parsed)) {
-        return dedupeConversations(parsed);
-      }
-    }
-  } catch {
-    // Ignore storage errors and fall back to seeded sample conversations
+  function submit(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(topic.trim()&&goal.trim()&&!busy)
+      void onStart({topic:topic.trim(),goal:goal.trim(),level,language});
   }
-  return createSeedConversations();
+
+  return <section className="sf-setup">
+    <div className="sf-setup-intro">
+      <div className="sf-eyebrow">YOUR VISUAL NOTEBOOK</div>
+      <h1>Learn it.<br/>See it. <span>Draw it.</span></h1>
+      <div className="sf-setup-subtitle">One idea at a time. A picture before a question.</div>
+    </div>
+    <form className="sf-setup-form" onSubmit={submit}>
+      <label className="sf-field">What would you like to learn?
+        <input value={topic} onChange={e=>setTopic(e.target.value)} maxLength={200} placeholder="e.g. How a neural network learns" required autoComplete="off" disabled={busy}/>
+      </label>
+      <div className="sf-examples">
+        {EXAMPLES.map(t=><button key={t} type="button" className="sf-chip" disabled={busy} onClick={()=>setTopic(t)}>{t}</button>)}
+      </div>
+      <label className="sf-field">Your goal
+        <input value={goal} onChange={e=>setGoal(e.target.value)} maxLength={200} required placeholder="Understand, revise or apply…" disabled={busy}/>
+      </label>
+      <fieldset className="sf-level-field">
+        <legend>How familiar is this?</legend>
+        <div className="sf-level-options">
+          {LEVELS.map(l=><label key={l} className={level===l?'sf-level-option sf-level-selected':'sf-level-option'}>
+            <input type="radio" name="level" value={l} checked={level===l} onChange={()=>setLevel(l)} disabled={busy}/>{l}
+          </label>)}
+        </div>
+      </fieldset>
+      <label className="sf-field">Teaching language
+        <select value={language} onChange={e=>setLanguage(e.target.value as Language)} disabled={busy}>
+          {LANGUAGES.map(l=><option key={l.value} value={l.value}>{l.label}</option>)}
+        </select>
+      </label>
+      {error&&<div role="alert" className="sf-error">{error}</div>}
+      <button className="sf-primary sf-start" disabled={busy||!topic.trim()||!goal.trim()} type="submit">
+        {busy?<><span className="sf-spinner"/> Preparing your illustrations…</>:<>Start learning <span aria-hidden="true">→</span></>}
+      </button>
+    </form>
+  </section>;
 }
 
-export default function App() {
-  const [conversations, setConversations] = useState<Conversation[]>(
-    loadInitialConversations
-  );
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(
-    null
-  );
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
-  );
+export default function App(){
+  const tutor=useTutorSession();
+  const [drawer,setDrawer]=useState(false);
+  const [initialTopic,setInitialTopic]=useState('');
+  const [setupKey,setSetupKey]=useState(0);
 
-  const [view, setView] = useState<'chat' | 'today'>('chat');
-  const [daily, setDaily] = useState<DailyState>(() =>
-    loadDaily(
-      conversations.reduce(
-        (n, c) =>
-          n + c.messages.filter((m) => m.role === 'tutor-stage' && m.isCorrect).length,
-        0
-      )
-    )
-  );
-  const [focusLeft, setFocusLeft] = useState<number>(FOCUS_MINUTES * 60);
-  const [focusRunning, setFocusRunning] = useState<boolean>(false);
-  const [busy, setBusy] = useState<boolean>(false);
-  const [aiReady, setAiReady] = useState<boolean>(false);
+  function newLesson(topic=''){
+    tutor.select(null);setInitialTopic(topic);
+    setSetupKey(k=>k+1);setDrawer(false);
+  }
+  function open(id:string){tutor.select(id);setDrawer(false);}
 
-  useEffect(() => {
-    let alive = true;
-    aiAvailable().then((ok) => {
-      if (alive) setAiReady(ok);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const scrollAreaRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [conversations]);
-
-  useEffect(() => {
-    saveDaily(daily);
-  }, [daily]);
-
-  // Focus timer: one tick a second, and each tick counts toward today's study time.
-  useEffect(() => {
-    if (!focusRunning) return;
-    const id = window.setInterval(() => {
-      setFocusLeft((left) => {
-        if (left <= 1) {
-          setFocusRunning(false);
-          return 0;
-        }
-        return left - 1;
-      });
-      setDaily((d) => addSeconds(d, 1));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [focusRunning]);
-
-  const streak = useMemo(() => streakOf(daily), [daily]);
-  const week = useMemo(() => lastWeek(daily), [daily]);
-  const today = todayLog(daily);
-  const plan = useMemo(
-    () => buildDailyPlan(conversations, daily.goal),
-    [conversations, daily.goal]
-  );
-
-  const activeConversation = useMemo(
-    () => conversations.find((c) => c.id === activeConversationId) ?? null,
-    [conversations, activeConversationId]
-  );
-
-  // "Your progress": stages completed / total stages, per topic
-  const progress = useMemo(
-    () =>
-      progressByTopic(conversations, {
-        'python-loops': MOCK_TOPICS['python-loops'].stages.length,
-        recursion: MOCK_TOPICS['recursion'].stages.length,
-        'machine-learning-basics': MOCK_TOPICS['machine-learning-basics'].stages.length,
-        'how-http-works': MOCK_TOPICS['how-http-works'].stages.length,
-      }),
-    [conversations]
-  );
-
-  const scrollToBottom = () => {
-    requestAnimationFrame(() => {
-      if (scrollAreaRef.current) {
-        scrollAreaRef.current.scrollTo({
-          top: scrollAreaRef.current.scrollHeight,
-          behavior: 'smooth',
-        });
+  return <div className="sf-app">
+    <header className="sf-mobile-header">
+      <button type="button" className="sf-mobile-menu" aria-label={drawer?'Close lesson library':'Open lesson library'} aria-expanded={drawer} aria-controls="sf-library" onClick={()=>setDrawer(v=>!v)}>{drawer?'×':'☰'}</button>
+      <div className="sf-brand"><span className="sf-brand-mark" aria-hidden="true">✳</span> StudyFlow</div>
+      <button className="sf-quiet" type="button" onClick={()=>newLesson()}>+ New</button>
+    </header>
+    {drawer&&<button type="button" className="sf-overlay" aria-label="Close lesson library" onClick={()=>setDrawer(false)}/>}
+    <aside id="sf-library" className={`sf-sidebar ${drawer?'sf-sidebar-open':''}`} aria-label="Lesson library">
+      <div className="sf-brand sf-desktop-brand"><span className="sf-brand-mark" aria-hidden="true">✳</span> StudyFlow</div>
+      <div className="sf-sidebar-subtitle">Your visual notebook</div>
+      <button type="button" className="sf-new" onClick={()=>newLesson()}>＋ New lesson</button>
+      <div className="sf-library-title">YOUR LESSONS</div>
+      <nav className="sf-session-list">
+        {tutor.sessions.length===0&&<div className="sf-sidebar-empty">Your lessons will appear here.</div>}
+        {tutor.sessions.map(session=><div key={session.id} className={`sf-session-row ${tutor.session?.id===session.id?'sf-session-active':''}`}>
+          <button type="button" className="sf-session-open" aria-current={tutor.session?.id===session.id?'page':undefined} onClick={()=>open(session.id)}>
+            <span>{session.state.topic}</span>
+            <small>{session.state.phase==='COMPLETE'?'Complete':session.state.phase==='PAUSED'?'Paused':'In progress'}</small>
+          </button>
+          <button type="button" className="sf-delete" aria-label={`Delete ${session.state.topic}`} onClick={()=>{if(window.confirm(`Delete the saved lesson “${session.state.topic}”?`))tutor.remove(session.id);}}>×</button>
+        </div>)}
+      </nav>
+      <footer className="sf-sidebar-footer">Saved on this device.<br/>Pick up where you left off.</footer>
+    </aside>
+    <div className="sf-main">
+      {tutor.storageError&&<div className="sf-error sf-storage-warning" role="alert">Local storage is unavailable or full. This lesson may not survive a reload.</div>}
+      {tutor.session?
+        <TutorChat
+          key={tutor.session.id}
+          session={tutor.session}
+          busy={tutor.busy}
+          error={tutor.error}
+          onSend={tutor.send}
+          onMove={tutor.move}
+          onDrawing={tutor.saveDrawing}
+          onDescription={tutor.saveDescription}
+          onCloseHelp={tutor.closeHelp}
+          onNextTopic={newLesson}
+        />:
+        <LessonSetup
+          key={setupKey}
+          initialTopic={initialTopic}
+          busy={tutor.busy}
+          error={tutor.error}
+          onStart={tutor.start}
+        />
       }
-    });
-  };
-
-  const handleNewChat = () => {
-    setView('chat');
-    setActiveConversationId(null);
-  };
-
-  const appendMessage = (convId: string, msg: ChatMessage) => {
-    setConversations((prev) =>
-      prev.map((c) =>
-        c.id === convId ? { ...c, updatedAt: Date.now(), messages: [...c.messages, msg] } : c
-      )
-    );
-  };
-
-  const aiStageMessage = (
-    topicKey: string,
-    stageNumber: number,
-    stage: AiStage
-  ): ChatMessage => ({
-    id: `stage-${stageNumber}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    role: 'tutor-stage',
-    topicId: topicKey,
-    stageNumber,
-    stageTitle: stage.title,
-    explanation: stage.explanation,
-    codeExample: stage.codeExample,
-    checkQuestion: stage.checkQuestion,
-    generated: true,
-  });
-
-  /** Next stage of a model-generated chat: ask the server, then append it. */
-  const openAiStage = async (conv: Conversation, stageNumber: number) => {
-    const planMsg = conv.messages.find((m) => m.role === 'tutor-plan');
-    const stageTitle =
-      planMsg && planMsg.role === 'tutor-plan'
-        ? planMsg.stages.find((s) => s.stageNumber === stageNumber)?.title
-        : undefined;
-    setBusy(true);
-    try {
-      const stage = await generateStage({
-        topic: conv.topicTitle ?? conv.title,
-        level: conv.level,
-        stageNumber,
-        totalStages: conv.totalStages,
-        stageTitle,
-        days: conv.days,
-      });
-      if (!stage) throw new Error('no stage');
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === conv.id
-            ? {
-                ...c,
-                currentStageNumber: Math.max(c.currentStageNumber, stageNumber),
-                updatedAt: Date.now(),
-                messages: [...c.messages, aiStageMessage(String(c.topicId), stageNumber, stage)],
-              }
-            : c
-        )
-      );
-      scrollToBottom();
-    } catch {
-      // The stage chips stay available, so the student can try again.
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /** A topic outside the built-in set: the model writes the plan and the first stage. */
-  const createAiConversation = async (
-    rawTopicText: string,
-    level: SkillLevel,
-    days?: number
-  ) => {
-    const ready = await aiAvailable();
-    if (!ready) {
-      // No key on the server: keep the original demo behaviour.
-      const demoId = `conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const demoConv: Conversation = {
-        id: demoId,
-        title: rawTopicText.length > 36 ? `${rawTopicText.slice(0, 36)}…` : rawTopicText,
-        topicId: null,
-        level,
-        days,
-        currentStageNumber: 0,
-        totalStages: 0,
-        updatedAt: Date.now(),
-        messages: [
-          { id: `u-${Date.now()}`, role: 'student', text: rawTopicText, level, days },
-          buildDemoOnlyMessage(rawTopicText),
-        ],
-      };
-      setConversations((prev) => [demoConv, ...prev]);
-      setActiveConversationId(demoId);
-      setView('chat');
-      scrollToBottom();
-      return;
-    }
-
-    const key = `ai:${rawTopicText.trim().toLowerCase()}`;
-    const existing = conversations.find((c) => c.topicId === key && c.level === level);
-    if (existing) {
-      setActiveConversationId(existing.id);
-      setView('chat');
-      scrollToBottom();
-      return;
-    }
-
-    const id = `conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const studentMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: 'student',
-      text: rawTopicText,
-      level,
-      days,
-    };
-    const conv: Conversation = {
-      id,
-      title: rawTopicText.length > 36 ? `${rawTopicText.slice(0, 36)}…` : rawTopicText,
-      topicId: key,
-      topicTitle: rawTopicText,
-      level,
-      days,
-      currentStageNumber: 1,
-      totalStages: 4,
-      updatedAt: Date.now(),
-      messages: [studentMsg],
-      generated: true,
-    };
-
-    setConversations((prev) => [conv, ...prev]);
-    setActiveConversationId(id);
-    setView('chat');
-    setBusy(true);
-
-    try {
-      const plan = await generatePlan(rawTopicText, level, days);
-      if (!plan || !plan.stages?.length) throw new Error('no plan');
-      const planMsg: ChatMessage = {
-        id: `plan-${Date.now()}`,
-        role: 'tutor-plan',
-        topicId: key,
-        topicTitle: rawTopicText,
-        intro: plan.intro,
-        stages: plan.stages,
-      };
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === id
-            ? {
-                ...c,
-                totalStages: plan.stages.length,
-                updatedAt: Date.now(),
-                messages: [...c.messages, planMsg],
-              }
-            : c
-        )
-      );
-
-      const stage = await generateStage({
-        topic: rawTopicText,
-        level,
-        stageNumber: 1,
-        totalStages: plan.stages.length,
-        stageTitle: plan.stages[0]?.title,
-        days,
-      });
-      if (!stage) throw new Error('no stage');
-      appendMessage(id, aiStageMessage(key, 1, stage));
-      scrollToBottom();
-    } catch {
-      appendMessage(id, {
-        id: `ai-failed-${Date.now()}`,
-        role: 'tutor-demo-only',
-        requestedTopic: rawTopicText,
-        message:
-          'The AI tutor did not answer just now, so this chat has no lesson yet. Send the topic again in a moment, or pick one of the built-in topics below.',
-        suggestedTopics: AVAILABLE_TOPICS_LIST.map(({ id: tid, title }) => ({ id: tid, title })),
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const createConversationForTopic = (
-    rawTopicText: string,
-    level: SkillLevel,
-    days?: number,
-    explicitTopicId?: TopicId
-  ) => {
-    const matchedTopicId = explicitTopicId ?? matchTopic(rawTopicText);
-
-    // Anything outside the built-in set goes to the model when a key is configured.
-    if (!matchedTopicId) {
-      void createAiConversation(rawTopicText, level, days);
-      return;
-    }
-
-    // Never create a second chat for the same topic and level: reopen it.
-    if (matchedTopicId) {
-      const existing = conversations.find(
-        (c) => c.topicId === matchedTopicId && c.level === level
-      );
-      if (existing) {
-        setActiveConversationId(existing.id);
-        scrollToBottom();
-        return;
-      }
-    }
-    const id = `conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-
-    const studentMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: 'student',
-      text: rawTopicText,
-      level,
-      days,
-    };
-
-    let newConv: Conversation;
-
-    if (matchedTopicId) {
-      const topic = MOCK_TOPICS[matchedTopicId];
-      newConv = {
-        id,
-        title: topic.title,
-        topicId: matchedTopicId,
-        level,
-        days,
-        currentStageNumber: 1,
-        totalStages: topic.stages.length,
-        updatedAt: Date.now(),
-        messages: [
-          studentMsg,
-          buildPlanMessage(matchedTopicId, level, days),
-          buildStageMessage(matchedTopicId, 1, level),
-        ],
-      };
-    } else {
-      newConv = {
-        id,
-        title:
-          rawTopicText.length > 36
-            ? `${rawTopicText.slice(0, 36)}…`
-            : rawTopicText,
-        topicId: null,
-        level,
-        days,
-        currentStageNumber: 0,
-        totalStages: 0,
-        updatedAt: Date.now(),
-        messages: [studentMsg, buildDemoOnlyMessage(rawTopicText)],
-      };
-    }
-
-    setConversations((prev) => [newConv, ...prev]);
-    setActiveConversationId(newConv.id);
-    setView('chat');
-    scrollToBottom();
-  };
-
-  /** Open a topic at a given stage from the daily plan. */
-  const openTopicStage = (topicId: TopicId, stageNumber: number) => {
-    const conv = conversations.find((c) => c.topicId === topicId) ?? null;
-    if (!conv) {
-      createConversationForTopic(MOCK_TOPICS[topicId].title, 'New to this', undefined, topicId);
-      return;
-    }
-    setActiveConversationId(conv.id);
-    setView('chat');
-    if (window.innerWidth < 768) setSidebarOpen(false);
-    const exists = conv.messages.some(
-      (m) => m.role === 'tutor-stage' && m.stageNumber === stageNumber
-    );
-    if (!exists) {
-      const msg = buildStageMessage(topicId, stageNumber, conv.level);
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === conv.id ? { ...c, updatedAt: Date.now(), messages: [...c.messages, msg] } : c
-        )
-      );
-    }
-    window.setTimeout(() => {
-      document
-        .getElementById(`stage-card-${stageNumber}`)
-        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 150);
-  };
-
-  const handleSubmitTopic = (
-    topicText: string,
-    level: SkillLevel,
-    days?: number
-  ) => {
-    createConversationForTopic(topicText, level, days);
-  };
-
-  const handlePickSuggestedTopic = (topicId: TopicId, title: string) => {
-    const level = activeConversation?.level ?? 'New to this';
-    const days = activeConversation?.days;
-    createConversationForTopic(title, level, days, topicId);
-  };
-
-  const handleSelectPlanStage = (stageNumber: number) => {
-    if (!activeConversation || !activeConversation.topicId) return;
-
-    const existing = activeConversation.messages.find(
-      (m) => m.role === 'tutor-stage' && m.stageNumber === stageNumber
-    );
-
-    if (existing) {
-      const el = document.getElementById(`stage-card-${stageNumber}`);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-      return;
-    }
-
-    if (!isBuiltinTopic(activeConversation.topicId)) {
-      void openAiStage(activeConversation, stageNumber);
-      return;
-    }
-
-    const nextStageMsg = buildStageMessage(
-      activeConversation.topicId as TopicId,
-      stageNumber,
-      activeConversation.level
-    );
-
-    setConversations((prev) =>
-      prev.map((conv) => {
-        if (conv.id !== activeConversation.id) return conv;
-        return {
-          ...conv,
-          currentStageNumber: Math.max(conv.currentStageNumber, stageNumber),
-          updatedAt: Date.now(),
-          messages: [...conv.messages, nextStageMsg],
-        };
-      })
-    );
-    scrollToBottom();
-  };
-
-  const handleAnswerQuestion = (messageId: string, optionIndex: number) => {
-    if (!activeConversation) return;
-
-    const target = activeConversation.messages.find((m) => m.id === messageId);
-    const firstCorrect =
-      target?.role === 'tutor-stage' &&
-      typeof target.selectedOptionIndex !== 'number' &&
-      optionIndex === target.checkQuestion.correctIndex;
-
-    setConversations((prev) =>
-      prev.map((conv) => {
-        if (conv.id !== activeConversation.id) return conv;
-        return {
-          ...conv,
-          updatedAt: Date.now(),
-          messages: conv.messages.map((msg) => {
-            if (msg.id !== messageId || msg.role !== 'tutor-stage') return msg;
-            if (typeof msg.selectedOptionIndex === 'number') return msg;
-            return {
-              ...msg,
-              selectedOptionIndex: optionIndex,
-              isCorrect: optionIndex === msg.checkQuestion.correctIndex,
-            };
-          }),
-        };
-      })
-    );
-    // The feedback and explanation sit below the options: bring them into view.
-    scrollToBottom();
-    if (firstCorrect) setDaily((d) => addStage(d));
-
-    if (
-      target &&
-      target.role === 'tutor-stage' &&
-      optionIndex !== target.checkQuestion.correctIndex &&
-      !isBuiltinTopic(activeConversation.topicId)
-    ) {
-      const convId = activeConversation.id;
-      const topicLabel = activeConversation.topicTitle ?? activeConversation.title;
-      void generateFeedback({
-        topic: topicLabel,
-        stageTitle: target.stageTitle,
-        prompt: target.checkQuestion.prompt,
-        options: target.checkQuestion.options,
-        chosen: optionIndex,
-        correctIndex: target.checkQuestion.correctIndex,
-      }).then((res) => {
-        if (!res?.feedback) return;
-        const note = res.feedback;
-        setConversations((prev) =>
-          prev.map((c) =>
-            c.id !== convId
-              ? c
-              : {
-                  ...c,
-                  messages: c.messages.map((m) =>
-                    m.id === messageId && m.role === 'tutor-stage'
-                      ? { ...m, feedback: note }
-                      : m
-                  ),
-                }
-          )
-        );
-      });
-    }
-  };
-
-  const handleRetryQuestion = (messageId: string) => {
-    if (!activeConversation) return;
-    setConversations((prev) =>
-      prev.map((conv) => {
-        if (conv.id !== activeConversation.id) return conv;
-        return {
-          ...conv,
-          messages: conv.messages.map((msg) => {
-            if (msg.id !== messageId || msg.role !== 'tutor-stage') return msg;
-            if (msg.isCorrect) return msg;
-            return { ...msg, selectedOptionIndex: undefined, isCorrect: undefined };
-          }),
-        };
-      })
-    );
-  };
-
-  const handleNextStage = (currentStageNumber: number) => {
-    if (!activeConversation || !activeConversation.topicId) return;
-
-    const nextNum = currentStageNumber + 1;
-    const total = activeConversation.totalStages;
-
-    if (!isBuiltinTopic(activeConversation.topicId)) {
-      if (nextNum <= total) {
-        const shown = activeConversation.messages.some(
-          (m) => m.role === 'tutor-stage' && m.stageNumber === nextNum
-        );
-        if (shown) {
-          document
-            .getElementById(`stage-card-${nextNum}`)
-            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          return;
-        }
-        void openAiStage(activeConversation, nextNum);
-        return;
-      }
-      if (activeConversation.messages.some((m) => m.role === 'tutor-complete')) return;
-      const right = activeConversation.messages.filter(
-        (m) => m.role === 'tutor-stage' && m.isCorrect
-      ).length;
-      const topicLabel = activeConversation.topicTitle ?? activeConversation.title;
-      appendMessage(activeConversation.id, {
-        id: `complete-${Date.now()}`,
-        role: 'tutor-complete',
-        topicTitle: topicLabel,
-        correctCount: right,
-        totalCount: total,
-        message: `Nice work finishing all ${total} stages of ${topicLabel}! You got ${right} out of ${total} check questions right on your first try.`,
-      });
-      scrollToBottom();
-      return;
-    }
-
-    if (nextNum <= total) {
-      const alreadyExists = activeConversation.messages.some(
-        (m) => m.role === 'tutor-stage' && m.stageNumber === nextNum
-      );
-      if (alreadyExists) {
-        const el = document.getElementById(`stage-card-${nextNum}`);
-        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
-      }
-
-      const nextStageMsg = buildStageMessage(
-        activeConversation.topicId as TopicId,
-        nextNum,
-        activeConversation.level
-      );
-
-      setConversations((prev) =>
-        prev.map((conv) => {
-          if (conv.id !== activeConversation.id) return conv;
-          return {
-            ...conv,
-            currentStageNumber: Math.max(conv.currentStageNumber, nextNum),
-            updatedAt: Date.now(),
-            messages: [...conv.messages, nextStageMsg],
-          };
-        })
-      );
-      scrollToBottom();
-    } else {
-      // Topic complete summary
-      const alreadyCompleted = activeConversation.messages.some(
-        (m) => m.role === 'tutor-complete'
-      );
-      if (alreadyCompleted) return;
-
-      const correctCount = activeConversation.messages.filter(
-        (m) => m.role === 'tutor-stage' && m.isCorrect
-      ).length;
-
-      const completeMsg = buildCompletionMessage(
-        activeConversation.topicId as TopicId,
-        correctCount,
-        total
-      );
-
-      setConversations((prev) =>
-        prev.map((conv) => {
-          if (conv.id !== activeConversation.id) return conv;
-          return {
-            ...conv,
-            updatedAt: Date.now(),
-            messages: [...conv.messages, completeMsg],
-          };
-        })
-      );
-      scrollToBottom();
-    }
-  };
-
-  const handleDeleteConversation = (id: string) => {
-    setConversations((prev) => prev.filter((c) => c.id !== id));
-    if (activeConversationId === id) {
-      setActiveConversationId(null);
-    }
-  };
-
-  return (
-    <div className="h-screen w-full flex bg-[#0a0a0d] text-[#e8eaf2] overflow-hidden">
-      <Sidebar
-        isOpen={sidebarOpen}
-        onCloseMobile={() => setSidebarOpen(false)}
-        onToggleCollapse={() => setSidebarOpen(false)}
-        conversations={conversations}
-        activeConversationId={activeConversationId}
-        onNewChat={handleNewChat}
-        onSelectConversation={(id) => {
-          setActiveConversationId(id);
-          setView('chat');
-        }}
-        onDeleteConversation={handleDeleteConversation}
-        progress={progress}
-        streak={streak}
-        todayView={view === 'today'}
-        onOpenToday={() => setView('today')}
-      />
-
-      {/* Main single-conversation area */}
-      <div className="flex-1 min-w-0 flex flex-col h-full">
-        {/* Top header */}
-        <header className="h-14 shrink-0 border-b border-[#26262e] bg-[#0a0a0d] px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            {!sidebarOpen && (
-              <button
-                type="button"
-                onClick={() => setSidebarOpen(true)}
-                aria-label="Open sidebar"
-                title="Open sidebar"
-                className="p-2 rounded-xl text-[#8a8fa3] hover:text-[#e8eaf2] hover:bg-[#121217] border border-transparent hover:border-[#26262e] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6d7cff]"
-              >
-                <PanelLeft className="w-4 h-4" />
-              </button>
-            )}
-
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="text-base font-bold tracking-tight text-[#e8eaf2] whitespace-nowrap">
-                StudyFlow
-              </span>
-              <span
-                className={`hidden sm:inline-block px-2 py-0.5 rounded-full text-[11px] font-medium border whitespace-nowrap shrink-0 ${
-                  aiReady
-                    ? 'bg-[#3fae6a]/12 border-[#3fae6a]/40 text-[#7fe0a3]'
-                    : 'bg-[#121217] border-[#26262e] text-[#8a8fa3]'
-                }`}
-              >
-                {aiReady ? 'AI tutor on' : 'Demo mode'}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 min-w-0">
-            {focusRunning && (
-              <button
-                type="button"
-                onClick={() => setView('today')}
-                title="Focus timer running"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[#6d7cff]/50 bg-[#6d7cff]/10 text-[11px] font-semibold text-[#c8ccff] tabular-nums shrink-0 cursor-pointer hover:bg-[#6d7cff]/20 transition-colors"
-              >
-                <Clock className="w-3.5 h-3.5" />
-                {formatClock(focusLeft)}
-              </button>
-            )}
-            <div className="text-xs text-[#8a8fa3] truncate">
-              {activeConversation ? activeConversation.title : 'New chat'}
-            </div>
-          </div>
-        </header>
-
-        {/* Scrollable conversation stage */}
-        {view === 'today' ? (
-          <main className="flex-1 overflow-y-auto">
-            <TodayView
-              dateLabel={new Date().toLocaleDateString(undefined, {
-                weekday: 'long',
-                day: 'numeric',
-                month: 'short',
-              })}
-              streak={streak}
-              week={week}
-              todayStages={today.stages}
-              todaySeconds={today.seconds}
-              goal={daily.goal}
-              plan={plan}
-              focusLeft={focusLeft}
-              focusRunning={focusRunning}
-              onStartFocus={() => setFocusRunning(true)}
-              onPauseFocus={() => setFocusRunning(false)}
-              onResetFocus={() => {
-                setFocusRunning(false);
-                setFocusLeft(FOCUS_MINUTES * 60);
-              }}
-              onStartPlanItem={(item: PlanItem) => openTopicStage(item.topicId, item.stageNumber)}
-            />
-          </main>
-        ) : activeConversation ? (
-          <>
-            <main
-              ref={scrollAreaRef}
-              className="flex-1 overflow-y-auto scroll-smooth"
-            >
-              <MessageList
-                messages={activeConversation.messages}
-                totalStages={activeConversation.totalStages}
-                onSelectPlanStage={handleSelectPlanStage}
-                onAnswerQuestion={handleAnswerQuestion}
-                onRetryQuestion={handleRetryQuestion}
-                onNextStage={handleNextStage}
-                onPickSuggestedTopic={handlePickSuggestedTopic}
-                onStartNewChat={handleNewChat}
-                busy={busy}
-              />
-            </main>
-
-            <ChatInputArea
-              isNewChat={false}
-              aiOn={aiReady}
-              onSubmitTopic={handleSubmitTopic}
-            />
-          </>
-        ) : (
-          <main className="flex-1 overflow-y-auto flex flex-col">
-            <ChatInputArea
-              isNewChat={true}
-              aiOn={aiReady}
-              onSubmitTopic={handleSubmitTopic}
-            />
-          </main>
-        )}
-      </div>
     </div>
-  );
+  </div>;
 }
