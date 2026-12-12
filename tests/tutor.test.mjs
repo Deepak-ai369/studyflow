@@ -1,7 +1,7 @@
 // Dependency-free smoke tests. Run: node --test tests/tutor.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createState,validState,validDiagram,validExplain,suitableReply,transition,operation,validInput,diagnose} from '../server/learningState.mjs';
+import {createState,validState,validDiagram,validExplain,suitableReply,transition,operation,validInput,diagnose,repairReply} from '../server/learningState.mjs';
 import {buildTurnPrompt,HISTORY_WINDOW,HISTORY_TEXT} from '../server/promptBuilder.mjs';
 import {createTutor} from '../server/tutor.mjs';
 import {createProviders} from '../server/providers.mjs';
@@ -471,9 +471,11 @@ test('the brief is validated and clamped before it reaches a prompt',()=>{
 // A retry that names the broken field beats a generic "invalid" retry.
 test('the repair prompt names the field that failed',async()=>{
   const longLabel={...scene,diagram:{...diagram,nodes:[{...diagram.nodes[0],label:'x'.repeat(40)},diagram.nodes[1]]}};
-  const badStart={...startReply,scenes:[longLabel,scene,scene]};
+  assert.match(diagnose('start',{...startReply,scenes:[longLabel,scene,scene]}),/scene 1 diagram/);
+  // A clipped label no longer reaches the retry, so the retry case uses a caption.
+  const badStart={...startReply,scenes:[{...scene,caption:'x'.repeat(200)},scene,scene]};
   assert.ok(!suitableReply('start',badStart));
-  assert.match(diagnose('start',badStart),/scene 1 diagram/);
+  assert.match(diagnose('start',badStart),/caption/);
   assert.match(diagnose('start',{...startReply,scenes:[{...scene,caption:'What is this?'},scene,scene]}),/question mark/);
   assert.match(diagnose('start',{...startReply,scenes:[{...scene,explain:{...explain,why:'Too short.'}},scene,scene]}),/explain\.why/);
   assert.match(diagnose('start',{...startReply,plan:['one','two']}),/plan must hold exactly 3/);
@@ -493,7 +495,7 @@ test('the repair prompt names the field that failed',async()=>{
   assert.equal(res.status,200);
   assert.equal(seen.length,3);
   assert.ok(!seen[1].system.includes('failed structural validation'));
-  assert.ok(seen[2].system.includes('failed structural validation: scene 1 diagram'));
+  assert.ok(seen[2].system.includes('failed structural validation: scene 1 caption'));
 });
 
 // Guessing between 429, an empty generation and a schema breach cost a whole run.
@@ -539,4 +541,30 @@ test('the brief falls back to Groq with a budget it can use',async()=>{
   assert.equal(briefCalls[1].providerId,'groq');
   assert.ok(briefCalls[1].maxOutputTokens>BRIEF_TOKENS);
   assert.equal((await res.json()).state.topic,mockBrief.title);
+});
+
+// A label one character over the limit used to cost the whole lesson.
+test('an over-long diagram label is clipped, not rejected',async()=>{
+  const longLabel={...scene,diagram:{...diagram,nodes:[{...diagram.nodes[0],label:'SELECT first_name, last_name FROM customers;'},diagram.nodes[1]]}};
+  const reply={...startReply,scenes:[longLabel,scene,scene]};
+  assert.ok(!suitableReply('start',reply));
+  repairReply('start',reply);
+  assert.equal(reply.scenes[0].diagram.nodes[0].label,'SELECT first_name, last_name');
+  assert.ok(reply.scenes[0].diagram.nodes[0].label.length<=32);
+  assert.ok(suitableReply('start',reply));
+  const badCaption={...startReply,scenes:[{...scene,caption:'x'.repeat(200)},scene,scene]};
+  repairReply('start',badCaption);
+  assert.ok(!suitableReply('start',badCaption));
+  const seen=[];
+  const provider={id:'gemini',model:'mock'};
+  const tutor=createTutor({providers:{generate:async options=>{
+    seen.push(options);
+    return {reply:options.data.learnerRequest?mockBrief:{...startReply,scenes:[longLabel,scene,scene]},provider};
+  }}});
+  const res=await tutor.handle(new Request('https://example.test/api/tutor/turn',{method:'POST',body:JSON.stringify({...vague,input:{kind:'start'}})}));
+  assert.equal(res.status,200);
+  assert.equal(seen.length,2);
+  const data=await res.json();
+  assert.ok(validState(data.state));
+  assert.equal(data.message.scenes[0].diagram.nodes[0].label,'SELECT first_name, last_name');
 });

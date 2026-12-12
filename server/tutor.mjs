@@ -1,5 +1,5 @@
 // Replaces the tutor HTTP endpoint; keeps createTutor({providers, providerId}) -> {handle, routes}.
-import {createState,validState,validInput,operation,suitableReply,transition,diagnose} from './learningState.mjs';
+import {createState,validState,validInput,operation,suitableReply,transition,diagnose,repairReply} from './learningState.mjs';
 import {buildTurnPrompt} from './promptBuilder.mjs';
 import {briefRequest,teachingBrief} from './brief.mjs';
 import {SYSTEM_PROMPT} from './systemPrompt.mjs';
@@ -71,8 +71,10 @@ export function createTutor({providers,providerId='gemini'}) {
         const repair=attempt>0?diagnose(op,result?.reply):false;
         const prompt=buildTurnPrompt({state,input,repair,history:body.history,brief});
         result=await providers.generate({providerId:body.providerId||providerId,system:`${SYSTEM_PROMPT}\n\n${prompt.phaseText}`,data:prompt.data,maxOutputTokens:prompt.maxOutputTokens,deadline});
-        if(suitableReply(op,result.reply)) {
-          const response=transition(state,input,op,result.reply);
+        // Clip an over-long diagram label instead of failing the whole turn.
+        const reply=repairReply(op,result.reply);
+        if(suitableReply(op,reply)) {
+          const response=transition(state,input,op,reply);
           return json({...response,provider:result.provider});
         }
       }

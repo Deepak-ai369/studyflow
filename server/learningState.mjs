@@ -170,6 +170,45 @@ export function suitableReply(op,r) {
   return false;
 }
 
+// A display string one character over its limit is not a bad lesson. Clip it at a
+// word boundary so the diagram renders; the full wording still lives in the
+// caption and the four explain parts, which are never touched here.
+function clip(v, max) {
+  if (typeof v !== 'string') return v;
+  const flat = v.replace(/[\s]+/g, ' ').trim();
+  if (flat.length <= max) return flat;
+  const cut = flat.slice(0, max);
+  const space = cut.lastIndexOf(' ');
+  const out = (space > max * 0.5 ? cut.slice(0, space) : cut).replace(/[\s,;:.\-–—]+$/u, '');
+  return out || cut.slice(0, max);
+}
+const DIAGRAM_TEXT = {label: 32, note: 36, link: 22, axis: 28, battery: 24, loadLabel: 24};
+// Only diagram labels, notes and link labels are clipped. Teaching text is left
+// exactly as the model wrote it, so a real problem still fails and retries.
+export function repairReply(op, r) {
+  if (!obj(r)) return r;
+  const fixScene = s => {
+    if (!obj(s) || !obj(s.diagram)) return s;
+    const d = s.diagram;
+    if (Array.isArray(d.nodes)) for (const n of d.nodes) {
+      if (!obj(n)) continue;
+      n.label = clip(n.label, DIAGRAM_TEXT.label);
+      if (Object.hasOwn(n, 'note')) n.note = clip(n.note, DIAGRAM_TEXT.note);
+    }
+    if (Array.isArray(d.links)) for (const l of d.links) {
+      if (obj(l) && Object.hasOwn(l, 'label')) l.label = clip(l.label, DIAGRAM_TEXT.link);
+    }
+    if (Object.hasOwn(d, 'xLabel')) d.xLabel = clip(d.xLabel, DIAGRAM_TEXT.axis);
+    if (Object.hasOwn(d, 'yLabel')) d.yLabel = clip(d.yLabel, DIAGRAM_TEXT.axis);
+    if (Object.hasOwn(d, 'battery')) d.battery = clip(d.battery, DIAGRAM_TEXT.battery);
+    if (Object.hasOwn(d, 'loadLabel')) d.loadLabel = clip(d.loadLabel, DIAGRAM_TEXT.loadLabel);
+    return s;
+  };
+  if (Array.isArray(r.scenes)) r.scenes.forEach(fixScene);
+  if (obj(r.scene)) fixScene(r.scene);
+  return r;
+}
+
 // Why a reply failed the contract, in the words the repair prompt needs.
 // A retry that names the broken field fixes far more replies than a generic one.
 export function diagnose(op, r) {
