@@ -55,7 +55,7 @@ free tier cannot hold the request open.
 ```json
 {
   "state": { "version": 2, "phase": "CHECKPOINT", "...": "..." },
-  "message": { "kind": "batch", "scenes": [ { "caption": "...", "diagram": { "layout": "sequence", "...": "..." } } ], "question": "..." },
+  "message": { "kind": "batch", "scenes": [ { "caption": "...", "explain": { "idea": "...", "why": "...", "example": "...", "mistake": "..." }, "diagram": { "layout": "sequence", "...": "..." } } ] },
   "provider": { "id": "gemini", "model": "gemini-3.5-flash-lite" }
 }
 ```
@@ -63,3 +63,16 @@ free tier cannot hold the request open.
 The reply is validated against a schema before it is returned. If the shape is wrong the model is
 asked once more, and if it is still wrong the turn returns an error the app can show. A wrong or
 missing answer never advances the lesson state.
+
+## Questions and doubts
+
+`input.kind` is `doubt` when the student asks a question, and `help` when they press the hint
+button. A doubt maps to the `doubt`, `drawDoubt` or `transferDoubt` operation by stage and returns
+`{"answer": "..."}` (200 to 1400 characters, may span lines) with an optional scene. An assessing
+turn may also come back as `{"studentAsked": true, "answer": "..."}` when the student typed a
+question into the answer box instead of an answer. Both paths leave `phase`, `checkpoint`, `passed`,
+`attempts` and `lastQuestion` untouched.
+
+The request may carry `history`: up to 12 `{role: "student" | "tutor", text}` entries. The prompt
+builder keeps the last 6 and 400 characters of each, so the model can answer a follow-up without the
+prompt growing with the lesson.

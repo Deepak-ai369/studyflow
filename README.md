@@ -1,8 +1,8 @@
 # StudyFlow
 
 An open-source AI tutor for students in classes 9-12 learning coding and AI. The student names a
-topic, the tutor writes a short plan, then teaches one idea at a time: a diagram first, a short
-explanation, then a question.
+topic, the tutor writes a short plan, then teaches one idea at a time: a diagram, an explanation of
+what the idea is and why it works, then a question.
 
 Live demo: https://studyflow-tutor.deepak369ai.workers.dev
 
@@ -17,6 +17,12 @@ Live demo: https://studyflow-tutor.deepak369ai.workers.dev
 - **Diagrams before words.** Each scene is one idea drawn in the browser from a small JSON spec:
   focus, sequence, cycle or compare layouts, plots, and simple series circuits. No image model and
   no stock pictures.
+- **Explanations that teach.** Every diagram comes with four short parts: the idea, why it works, a
+  worked example with real numbers or one line of code, and the mistake students usually make. The
+  caption stays one line; the explanation carries the detail.
+- **Ask a doubt.** The student can question any step ("but why?", "I don't get it"). The tutor answers
+  that question from the lesson so far, using the last few exchanges, and the lesson does not move
+  on: a question is never marked wrong and never counts as an attempt.
 - **Checkpoint questions** come after the teaching, in the model's own words. An answer is marked
   right, partly right or wrong with a one-line reason. A wrong answer gets the same idea taught a
   different way before the question comes back.
@@ -104,8 +110,9 @@ npx wrangler deploy
 | `POST /api/tutor/turn` | `{"state":...,"message":...,"provider":...}` for one student turn |
 
 `POST /api/tutor/turn` takes the setup (`topic`, `goal`, `level`, `language`) plus either
-`{"input":{"kind":"start"}}` or the previous `state` and the student's input. Answers, help
-requests, drawings and the final application question all go through the same route.
+`{"input":{"kind":"start"}}` or the previous `state` and the student's input, plus an optional
+`history` of the last few exchanges (bounded on both ends). Answers, doubts, help requests, drawings
+and the final application question all go through the same route.
 
 ## Tests
 
@@ -113,8 +120,8 @@ requests, drawings and the final application question all go through the same ro
 npm test
 ```
 
-Ten tests over the turn endpoint and the state machine, with a stubbed model, so no network or key
-is needed.
+Fifteen tests over the turn endpoint, the state machine and the doubt path, with a stubbed model, so
+no network or key is needed.
 
 ## Limits
 

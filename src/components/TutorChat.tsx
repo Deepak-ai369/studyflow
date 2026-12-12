@@ -113,6 +113,7 @@ export function TutorChat({session,busy,error,onSend,onMove,onDrawing,onDescript
             <span className="sf-kicker">A little help</span>
             <button className="sf-quiet" type="button" onClick={onCloseHelp}>Close</button>
           </div>
+          {session.help.answer&&<div className="sf-help-answer">{session.help.answer}</div>}
           {session.help.scene&&<ScenePage scene={session.help.scene} pageKey={`help-${s.revision}`}/>}
           {session.help.feedback&&<div className="sf-feedback">{session.help.feedback}</div>}
         </section>}

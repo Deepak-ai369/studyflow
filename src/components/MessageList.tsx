@@ -12,7 +12,15 @@ export function isExploring(session:Session){
   return session.state.phase==='CHECKPOINT'&&((session.message.kind==='batch'&&session.cursor<session.message.scenes.length)||(session.message.kind==='reteach'&&session.cursor===0));
 }
 export function ScenePage({scene,pageKey}:{scene:Scene;pageKey:string}){
-  return <figure className="sf-page" key={pageKey}><div className="sf-paper"><FlowchartSvg diagram={scene.diagram}/></div><figcaption>{scene.caption}</figcaption></figure>;
+  return <>
+    <figure className="sf-page" key={pageKey}><div className="sf-paper"><FlowchartSvg diagram={scene.diagram}/></div><figcaption>{scene.caption}</figcaption></figure>
+    {scene.explain&&<div className="sf-explain">
+      <p><b>The idea</b>{scene.explain.idea}</p>
+      <p><b>Why it works</b>{scene.explain.why}</p>
+      <p><b>Worked example</b>{scene.explain.example}</p>
+      <p><b>Common mistake</b>{scene.explain.mistake}</p>
+    </div>}
+  </>;
 }
 export function MessageList({session}:{session:Session}){
   const m=session.message,s=session.state;const exploring=isExploring(session);const scene=currentScene(session);

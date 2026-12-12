@@ -3,6 +3,9 @@ import {createState,validState,validInput,operation,suitableReply,transition} fr
 import {buildTurnPrompt} from './promptBuilder.mjs';
 import {SYSTEM_PROMPT} from './systemPrompt.mjs';
 const BASE='/api/tutor';
+// The client sends a bounded recent conversation; the prompt builder windows it again.
+const HISTORY_MAX=12;
+const historyEntry=e=>!!e&&typeof e==='object'&&!Array.isArray(e)&&['student','tutor'].includes(e.role)&&typeof e.text==='string'&&e.text.trim().length>0&&e.text.length<=800;
 const json=(body,status=200,extra={})=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...extra}});
 async function readBody(request) {
   const reader=request.body?.getReader();
@@ -21,7 +24,7 @@ export function createTutor({providers,providerId='gemini'}) {
     try {
       if (!body || typeof body!=='object' || !validInput(body.input)) throw new Error('Invalid student input.');
       input=body.input;
-      if (body.history!==undefined && (!Array.isArray(body.history)||body.history.length>12)) throw new Error('Invalid history.');
+      if (body.history!==undefined && (!Array.isArray(body.history)||body.history.length>HISTORY_MAX||!body.history.every(historyEntry))) throw new Error('Invalid history.');
       state=input.kind==='start' ? createState(body) : body.state;
       if(input.kind!=='start' && !validState(state)) throw new Error('Invalid or outdated lesson. Start a new lesson.');
       op=operation(state,input);
@@ -32,7 +35,7 @@ export function createTutor({providers,providerId='gemini'}) {
     try {
       for (let attempt=0;attempt<2;attempt++) {
         if(attempt && deadline-Date.now()<8000) break;
-        const prompt=buildTurnPrompt({state,input,repair:attempt>0});
+        const prompt=buildTurnPrompt({state,input,repair:attempt>0,history:body.history});
         result=await providers.generate({providerId:body.providerId||providerId,system:`${SYSTEM_PROMPT}\n\n${prompt.phaseText}`,data:prompt.data,maxOutputTokens:prompt.maxOutputTokens,deadline});
         if(suitableReply(op,result.reply)) {
           const response=transition(state,input,op,result.reply);

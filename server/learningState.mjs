@@ -7,10 +7,19 @@ export const GLYPHS = [
   'gear','chip','computer','server','database','cloud','person','book','code',
   'formula','object','decision','memory','network','magnet','wave','atom','text',
 ];
+// A scene explains one idea. The caption names it; the four explain parts teach it.
+export const EXPLAIN_PARTS = ['idea','why','example','mistake'];
+export const EXPLAIN_LIMITS = {idea:240,why:260,example:320,mistake:200};
+export const EXPLAIN_MIN = 40;
+// A doubt answer is prose, not a caption. Multi-line, and never two sentences.
+export const ANSWER_MAX = 1400;
+export const ANSWER_MIN = 200;
 const PHASES = ['CHECKPOINT','DRAW','TRANSFER','COMPLETE','PAUSED'];
 const obj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const keys = (v, required, optional = []) => obj(v) && required.every(k => Object.hasOwn(v,k)) && Object.keys(v).every(k => required.includes(k) || optional.includes(k));
 export const text = (v, max, min = 1) => typeof v === 'string' && v.length <= max && v.trim().length >= min && !/[\r\n\u0000-\u001f]/u.test(v);
+// Prose may break lines (a worked example reads better that way) but nothing else.
+export const block = (v, max, min = 1) => typeof v === 'string' && v.length <= max && v.trim().length >= min && !/[\r\u0000-\u0009\u000b-\u001f]/u.test(v);
 const list = (v, n, max) => Array.isArray(v) && v.length === n && v.every(x => text(x,max));
 const int = (v,min,max) => Number.isInteger(v) && v >= min && v <= max;
 const id = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,20}$/.test(v);
@@ -44,12 +53,27 @@ export function validDiagram(d) {
   if (d.layout === 'compare') return true;
   return d.links.every((l,i) => l.from === ids[i] && l.to === ids[(i+1)%n]);
 }
-export function validScene(s) {
-  return keys(s,['caption','diagram']) && text(s.caption,125) && !/[?？]/u.test(s.caption) && validDiagram(s.diagram);
+// Every part of an explanation must be present and must actually say something.
+export function validExplain(e) {
+  if (!keys(e,EXPLAIN_PARTS)) return false;
+  if (!EXPLAIN_PARTS.every(k => text(e[k],EXPLAIN_LIMITS[k],EXPLAIN_MIN))) return false;
+  // The checkpoint stays the only place a student is asked something.
+  return !EXPLAIN_PARTS.some(k => /[?？]/u.test(e[k]));
 }
-const scenes = (v,n) => Array.isArray(v) && v.length === n && v.every(validScene);
+export function validScene(s, requireExplain = false) {
+  if (!keys(s,['caption','diagram'],['explain'])) return false;
+  if (!text(s.caption,125) || /[?？]/u.test(s.caption) || !validDiagram(s.diagram)) return false;
+  if (!Object.hasOwn(s,'explain')) return !requireExplain;
+  return validExplain(s.explain);
+}
+const scenes = (v,n,req = false) => Array.isArray(v) && v.length === n && v.every(s => validScene(s,req));
 const question = v => text(v,200);
 const feedback = v => text(v,160);
+export const validAnswer = v => block(v,ANSWER_MAX,ANSWER_MIN);
+const answerReply = (r, allowScene) => keys(r,['answer'],allowScene ? ['scene'] : []) && validAnswer(r.answer) &&
+  (!allowScene || !Object.hasOwn(r,'scene') || validScene(r.scene));
+const askedReply = (r, allowScene) => keys(r,['studentAsked','answer'],allowScene ? ['scene'] : []) && r.studentAsked === true &&
+  validAnswer(r.answer) && (!allowScene || !Object.hasOwn(r,'scene') || validScene(r.scene));
 export function createState({topic,goal='Understand the idea',level='New to this',language='auto'}) {
   if (!text(topic,200) || !text(goal,200) || !LEVELS.includes(level) || !LANGUAGES.includes(language)) throw new Error('Invalid lesson setup.');
   return {version:2,topic:topic.trim(),goal:goal.trim(),level,language,plan:[],criteria:[],phase:'CHECKPOINT',checkpoint:0,passed:[false,false],representation:null,transfer:false,attempts:0,revision:0,lastQuestion:'',drawingTask:'',lastFeedback:''};
@@ -105,7 +129,9 @@ export function operation(s,i) {
   if (i.kind === 'start') return 'start';
   if (i.kind === 'skip') throw new Error('Pause by leaving the lesson; skipping cannot earn evidence.');
   if (s.phase === 'PAUSED') throw new Error('This lesson is paused. Start a new lesson when appropriate.');
-  if (i.kind === 'help' || i.kind === 'doubt') return s.phase === 'DRAW' ? 'drawHelp' : s.phase === 'TRANSFER' ? 'transferHelp' : 'help';
+  // A doubt is answered; a hint is a nudge. Neither one is evidence.
+  if (i.kind === 'help') return s.phase === 'DRAW' ? 'drawHelp' : s.phase === 'TRANSFER' ? 'transferHelp' : 'help';
+  if (i.kind === 'doubt') return s.phase === 'DRAW' ? 'drawDoubt' : s.phase === 'TRANSFER' ? 'transferDoubt' : 'doubt';
   if (s.phase === 'CHECKPOINT' && i.kind === 'answer') return s.checkpoint === 0 ? 'check1' : 'check2';
   if (s.phase === 'DRAW' && ['diagram','description'].includes(i.kind)) return 'draw';
   if (s.phase === 'TRANSFER' && i.kind === 'answer') return 'transfer';
@@ -114,21 +140,33 @@ export function operation(s,i) {
 
 // Exact per-operation reply contracts. Teaching scenes never contain questions.
 // In a batch, the one question belongs to a later checkpoint, not to a scene.
+// A student question may always be answered instead of assessed: {studentAsked:true,answer}.
 export function suitableReply(op,r) {
   if (!obj(r)) return false;
   if (r.safetyPause === true) return keys(r,['safetyPause','feedback']) && feedback(r.feedback);
-  if (op === 'start') return keys(r,['plan','criteria','scenes','question']) && list(r.plan,3,60) && list(r.criteria,2,200) && scenes(r.scenes,3) && question(r.question);
+  if (op === 'start') return keys(r,['plan','criteria','scenes','question']) && list(r.plan,3,60) && list(r.criteria,2,200) && scenes(r.scenes,3,true) && question(r.question);
   if (op === 'help') return keys(r,['scene']) && validScene(r.scene);
+  if (op === 'doubt') return answerReply(r,true);
+  if (op === 'drawDoubt' || op === 'transferDoubt') return answerReply(r,false);
   if (op === 'drawHelp' || op === 'transferHelp') return keys(r,['feedback']) && feedback(r.feedback);
-  if (!ASSESSMENTS.includes(r.assessment) || !feedback(r.feedback)) return false;
-  const pass = r.assessment === 'adequate';
   if (op === 'check1' || op === 'check2') {
-    if (!pass) return keys(r,['assessment','feedback','scene','question']) && validScene(r.scene) && question(r.question);
-    if (op === 'check1') return keys(r,['assessment','feedback','scenes','question','drawingTask']) && scenes(r.scenes,2) && question(r.question) && text(r.drawingTask,200);
+    if (askedReply(r,true)) return true;
+    if (!ASSESSMENTS.includes(r.assessment) || !feedback(r.feedback)) return false;
+    const pass = r.assessment === 'adequate';
+    if (!pass) return keys(r,['assessment','feedback','scene','question']) && validScene(r.scene,true) && question(r.question);
+    if (op === 'check1') return keys(r,['assessment','feedback','scenes','question','drawingTask']) && scenes(r.scenes,2,true) && question(r.question) && text(r.drawingTask,200);
     return keys(r,['assessment','feedback']);
   }
-  if (op === 'draw') return pass ? keys(r,['assessment','feedback','question']) && question(r.question) : keys(r,['assessment','feedback']);
-  if (op === 'transfer') return pass ? keys(r,['assessment','feedback','scene','nextSteps']) && validScene(r.scene) && list(r.nextSteps,3,100) : keys(r,['assessment','feedback','question']) && question(r.question);
+  if (op === 'draw') {
+    if (askedReply(r,false)) return true;
+    if (!ASSESSMENTS.includes(r.assessment) || !feedback(r.feedback)) return false;
+    return r.assessment === 'adequate' ? keys(r,['assessment','feedback','question']) && question(r.question) : keys(r,['assessment','feedback']);
+  }
+  if (op === 'transfer') {
+    if (askedReply(r,true)) return true;
+    if (!ASSESSMENTS.includes(r.assessment) || !feedback(r.feedback)) return false;
+    return r.assessment === 'adequate' ? keys(r,['assessment','feedback','scene','nextSteps']) && validScene(r.scene,true) && list(r.nextSteps,3,100) : keys(r,['assessment','feedback','question']) && question(r.question);
+  }
   return false;
 }
 
@@ -149,6 +187,13 @@ export function transition(s,i,op,r) {
   } else if (op === 'help' || op === 'drawHelp' || op === 'transferHelp') {
     // No assessment, attempt, checkpoint or question mutation on help.
     message = op === 'help' ? {kind:'help',scene:r.scene} : {kind:'help',feedback:r.feedback};
+  } else if (op === 'doubt' || op === 'drawDoubt' || op === 'transferDoubt') {
+    // A doubt is answered from the lesson so far. The stage does not move:
+    // no attempt counted, no checkpoint, no new question.
+    message = {kind:'help',answer:r.answer,...(r.scene ? {scene:r.scene} : {})};
+  } else if (r.studentAsked === true) {
+    // The student asked instead of answering. Answer, keep the same checkpoint.
+    message = {kind:'help',answer:r.answer,...(r.scene ? {scene:r.scene} : {})};
   } else {
     const pass = r.assessment === 'adequate';
     next.lastFeedback = r.feedback;
