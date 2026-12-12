@@ -45,6 +45,9 @@ export function buildTurnPrompt({state,input,repair=false,history=[],brief=null}
   const recent = recentConversation(history);
   if (recent.length) data.recentConversation = recent;
   if (op !== 'start') data.learningState = {plan,criteria,phase,checkpoint:checkpoint+1,lastQuestion,drawingTask,attempts,lastFeedback};
-  const phaseText = `OPERATION ${op}: ${RULES[op]}${repair ? '\nThe previous response failed structural validation. Return exactly the specified keys, all four explain parts (idea, why, example, mistake) of 40+ characters each with no question mark, an answer of 200-1400 characters for a doubt, the required scene counts, glyph names, diagram layout/link rules and short single-line strings. Safety pause is the only exception.' : ''}`;
+  const repairText = typeof repair === 'string' && repair.trim()
+    ? `\nThe previous response failed structural validation: ${repair.trim()}. Return exactly the specified keys, fix every listed problem, keep all four explain parts (idea, why, example, mistake) of 40+ characters each with no question mark, an answer of 200-1400 characters for a doubt, the required scene counts, glyph names, diagram layout/link rules and short single-line strings. Safety pause is the only exception.`
+    : repair ? '\nThe previous response failed structural validation. Return exactly the specified keys, all four explain parts (idea, why, example, mistake) of 40+ characters each with no question mark, an answer of 200-1400 characters for a doubt, the required scene counts, glyph names, diagram layout/link rules and short single-line strings. Safety pause is the only exception.' : '';
+  const phaseText = `OPERATION ${op}: ${RULES[op]}${repairText}`;
   return {phaseText,data,op,maxOutputTokens:OUTPUT_LIMITS[op]};
 }

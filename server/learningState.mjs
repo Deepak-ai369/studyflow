@@ -170,6 +170,85 @@ export function suitableReply(op,r) {
   return false;
 }
 
+// Why a reply failed the contract, in the words the repair prompt needs.
+// A retry that names the broken field fixes far more replies than a generic one.
+export function diagnose(op, r) {
+  const why = [];
+  if (!obj(r)) return 'the reply was not a JSON object';
+  const sceneWhy = (s, i) => {
+    const w = [];
+    if (!obj(s)) return [`scene ${i + 1} is not an object`];
+    if (!text(s.caption, 125)) w.push(`scene ${i + 1} caption must be one line, 1-125 characters`);
+    else if (/[?？]/u.test(s.caption)) w.push(`scene ${i + 1} caption must not contain a question mark`);
+    if (!validDiagram(s.diagram)) w.push(`scene ${i + 1} diagram breaks the schema: 2-5 nodes, id letters/digits/_/-, label max 32, note max 36, link label max 22, exact link count for the layout, no coordinates`);
+    if (!Object.hasOwn(s, 'explain')) w.push(`scene ${i + 1} has no explain block`);
+    else if (!obj(s.explain)) w.push(`scene ${i + 1} explain is not an object`);
+    else {
+      for (const k of EXPLAIN_PARTS) {
+        const v = s.explain[k];
+        if (!text(v, EXPLAIN_LIMITS[k], EXPLAIN_MIN)) w.push(`scene ${i + 1} explain.${k} must be one line of ${EXPLAIN_MIN}-${EXPLAIN_LIMITS[k]} characters`);
+        else if (/[?？]/u.test(v)) w.push(`scene ${i + 1} explain.${k} must not contain a question mark`);
+      }
+    }
+    return w;
+  };
+  const scenesWhy = (v, n) => {
+    if (!Array.isArray(v)) return ['scenes must be an array'];
+    if (v.length !== n) return [`scenes must hold exactly ${n} scenes`];
+    return v.flatMap((s, i) => sceneWhy(s, i));
+  };
+  const strWhy = (key, v, max, min = 1) => {
+    if (!text(v, max, min)) why.push(`${key} must be one line of ${min}-${max} characters`);
+    else if (/[?？]/u.test(v) && key !== 'question') why.push(`${key} must not contain a question mark`);
+  };
+  if (op === 'start') {
+    if (!Array.isArray(r.plan) || r.plan.length !== 3) why.push('plan must hold exactly 3 step titles');
+    else r.plan.forEach((p, i) => { if (!text(p, 60)) why.push(`plan[${i}] must be one line under 60 characters`); });
+    if (!Array.isArray(r.criteria) || r.criteria.length !== 2) why.push('criteria must hold exactly 2 items');
+    else r.criteria.forEach((c, i) => { if (!text(c, 200)) why.push(`criteria[${i}] must be one line under 200 characters`); });
+    why.push(...scenesWhy(r.scenes, 3));
+    strWhy('question', r.question, 200);
+  } else if (op === 'check1' || op === 'check2') {
+    if (r.studentAsked === true) { strWhy('answer', r.answer, ANSWER_MAX, ANSWER_MIN); return why.slice(0, 6).join('; '); }
+    if (!ASSESSMENTS.includes(r.assessment)) why.push('assessment must be one of not_assessed, incorrect, partial, adequate');
+    strWhy('feedback', r.feedback, 160);
+    if (r.assessment === 'adequate' && op === 'check1') {
+      why.push(...scenesWhy(r.scenes, 2));
+      strWhy('question', r.question, 200);
+      strWhy('drawingTask', r.drawingTask, 200);
+    } else if (r.assessment === 'adequate') {
+      // check2 passing carries no scene.
+    } else {
+      if (!Object.hasOwn(r, 'scene')) why.push('a reteach needs one scene');
+      else why.push(...sceneWhy(r.scene, 0));
+      strWhy('question', r.question, 200);
+    }
+  } else if (op === 'draw' || op === 'transfer') {
+    if (r.studentAsked === true) { strWhy('answer', r.answer, ANSWER_MAX, ANSWER_MIN); return why.slice(0, 6).join('; '); }
+    if (!ASSESSMENTS.includes(r.assessment)) why.push('assessment must be one of not_assessed, incorrect, partial, adequate');
+    strWhy('feedback', r.feedback, 160);
+    if (op === 'draw' && r.assessment === 'adequate') strWhy('question', r.question, 200);
+    if (op === 'transfer' && r.assessment === 'adequate') {
+      if (!Object.hasOwn(r, 'scene')) why.push('a recap needs one scene');
+      else why.push(...sceneWhy(r.scene, 0));
+      if (!Array.isArray(r.nextSteps) || r.nextSteps.length !== 3) why.push('nextSteps must hold exactly 3 items');
+      else r.nextSteps.forEach((t, i) => { if (!text(t, 100)) why.push(`nextSteps[${i}] must be one line under 100 characters`); });
+    }
+    if (op === 'transfer' && r.assessment !== 'adequate') strWhy('question', r.question, 200);
+  } else if (op === 'doubt' || op === 'drawDoubt' || op === 'transferDoubt') {
+    strWhy('answer', r.answer, ANSWER_MAX, ANSWER_MIN);
+    if (op !== 'doubt' && Object.hasOwn(r, 'scene')) why.push('this stage takes no scene');
+    if (Object.hasOwn(r, 'scene') && !validScene(r.scene)) why.push(...sceneWhy(r.scene, 0));
+  } else if (op === 'help') {
+    if (!Object.hasOwn(r, 'scene')) why.push('help returns one scene');
+    else why.push(...sceneWhy(r.scene, 0));
+  } else if (op === 'drawHelp' || op === 'transferHelp') {
+    strWhy('feedback', r.feedback, 160);
+  }
+  const unique = [...new Set(why)];
+  return unique.slice(0, 6).join('; ');
+}
+
 export function transition(s,i,op,r) {
   if (!suitableReply(op,r)) throw new Error('Invalid model reply.');
   const next = {...s,passed:[...s.passed],revision:s.revision+1};

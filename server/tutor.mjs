@@ -1,5 +1,5 @@
 // Replaces the tutor HTTP endpoint; keeps createTutor({providers, providerId}) -> {handle, routes}.
-import {createState,validState,validInput,operation,suitableReply,transition} from './learningState.mjs';
+import {createState,validState,validInput,operation,suitableReply,transition,diagnose} from './learningState.mjs';
 import {buildTurnPrompt} from './promptBuilder.mjs';
 import {briefRequest,teachingBrief} from './brief.mjs';
 import {SYSTEM_PROMPT} from './systemPrompt.mjs';
@@ -56,7 +56,9 @@ export function createTutor({providers,providerId='gemini'}) {
     try {
       for (let attempt=0;attempt<2;attempt++) {
         if(attempt && deadline-Date.now()<8000) break;
-        const prompt=buildTurnPrompt({state,input,repair:attempt>0,history:body.history,brief});
+        // A retry carries the exact reason, not just "invalid".
+        const repair=attempt>0?diagnose(op,result?.reply):false;
+        const prompt=buildTurnPrompt({state,input,repair,history:body.history,brief});
         result=await providers.generate({providerId:body.providerId||providerId,system:`${SYSTEM_PROMPT}\n\n${prompt.phaseText}`,data:prompt.data,maxOutputTokens:prompt.maxOutputTokens,deadline});
         if(suitableReply(op,result.reply)) {
           const response=transition(state,input,op,result.reply);
