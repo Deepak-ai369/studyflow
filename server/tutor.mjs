@@ -7,7 +7,11 @@ const BASE='/api/tutor';
 // The client sends a bounded recent conversation; the prompt builder windows it again.
 const HISTORY_MAX=12;
 // The intent call is short and must never eat the lesson's budget.
-const BRIEF_DEADLINE_MS=12000;
+const BRIEF_DEADLINE_MS=7000;
+const BRIEF_GROQ_DEADLINE_MS=6000;
+// gpt-oss spends most of a small budget on reasoning and hands back empty
+// content in JSON mode, so the brief's Groq attempt gets room to finish.
+const BRIEF_GROQ_TOKENS=1600;
 const historyEntry=e=>!!e&&typeof e==='object'&&!Array.isArray(e)&&['student','tutor'].includes(e.role)&&typeof e.text==='string'&&e.text.trim().length>0&&e.text.length<=800;
 const json=(body,status=200,extra={})=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...extra}});
 async function readBody(request) {
@@ -22,17 +26,22 @@ async function readBody(request) {
 // The prompt layer: the learner's typed words become a brief before any lesson.
 // One model, one short call, and a deterministic template if it fails, so a
 // provider hiccup degrades to a plainer brief instead of blocking the lesson.
-async function composeBrief(providers,setup) {
+async function composeBrief(providers,setup,notes=[]) {
+  const request=briefRequest(setup);
   try {
-    const request=briefRequest(setup);
     const out=await providers.generate({providerId:'gemini',...request,deadline:Date.now()+BRIEF_DEADLINE_MS,limit:2});
     return teachingBrief(setup,out?.reply);
-  } catch {return teachingBrief(setup,null);}
+  } catch(e) {notes.push(...(e?.failures||['brief:gemini:error']));}
+  try {
+    const out=await providers.generate({providerId:'groq',...request,maxOutputTokens:BRIEF_GROQ_TOKENS,deadline:Date.now()+BRIEF_GROQ_DEADLINE_MS,limit:1});
+    return teachingBrief(setup,out?.reply);
+  } catch(e) {notes.push(...(e?.failures||['brief:groq:error']));}
+  return teachingBrief(setup,null);
 }
 export function createTutor({providers,providerId='gemini'}) {
   if(typeof providers?.generate!=='function') throw new Error('Provider adapter must expose generate(options).');
   const routes=[`GET ${BASE}/health`,`GET ${BASE}/providers`,`POST ${BASE}/turn`];
-  async function turn(body) {
+  async function turn(body,debug=false) {
     let state,input,op;
     try {
       if (!body || typeof body!=='object' || !validInput(body.input)) throw new Error('Invalid student input.');
@@ -44,10 +53,12 @@ export function createTutor({providers,providerId='gemini'}) {
       if(body.providerId!==undefined && !['gemini','groq'].includes(body.providerId)) throw new Error('Unknown provider.');
     } catch(e){return json({error:e.message},400);}
     let brief=null;
+    // Debug only: which provider failed and why. Never contains keys or prompts.
+    const notes=[];
     if (input.kind==='start') {
       // The form sends the learner's sentence as the topic. Replace it with the
       // brief's lesson name and goal before anything is taught.
-      const composed=await composeBrief(providers,{topic:state.topic,goal:state.goal,level:state.level,language:state.language});
+      const composed=await composeBrief(providers,{topic:state.topic,goal:state.goal,level:state.level,language:state.language},notes);
       brief=composed.brief;
       state={...state,topic:composed.lesson.topic,goal:composed.lesson.goal};
     }
@@ -65,8 +76,8 @@ export function createTutor({providers,providerId='gemini'}) {
           return json({...response,provider:result.provider});
         }
       }
-    } catch {return json({error:'The tutor could not finish this turn. Your lesson is unchanged; please retry.'},502);}
-    return json({error:'The tutor returned an invalid diagram or lesson response. Your lesson is unchanged; please retry.'},502);
+    } catch(e) {return json({error:'The tutor could not finish this turn. Your lesson is unchanged; please retry.',...(debug?{debug:{op,reasons:[...notes,...(e?.failures||['provider:error'])]}}:{})},502);}
+    return json({error:'The tutor returned an invalid diagram or lesson response. Your lesson is unchanged; please retry.',...(debug?{debug:{op,reasons:notes,schema:diagnose(op,result?.reply)}}:{})},502);
   }
   async function handle(request) {
     const path=new URL(request.url).pathname;
@@ -74,7 +85,7 @@ export function createTutor({providers,providerId='gemini'}) {
     if(path===`${BASE}/providers`&&request.method==='GET')return json({default:providerId,available:providers.available?.()||{}});
     if(path===`${BASE}/turn`&&request.method==='POST') {
       let body;try{body=await readBody(request);}catch{return json({error:'Invalid or oversized JSON body.'},400);}
-      return turn(body);
+      return turn(body,new URL(request.url).searchParams.get('debug')==='1');
     }
     return json({error:'Not found.'},404);
   }

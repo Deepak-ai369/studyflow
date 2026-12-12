@@ -495,3 +495,48 @@ test('the repair prompt names the field that failed',async()=>{
   assert.ok(!seen[1].system.includes('failed structural validation'));
   assert.ok(seen[2].system.includes('failed structural validation: scene 1 diagram'));
 });
+
+// Guessing between 429, an empty generation and a schema breach cost a whole run.
+test('a failed turn reports the code behind it when asked',async()=>{
+  const providers=createProviders({GEMINI_API_KEY:'g',GROQ_API_KEY:'k'},async()=>new Response('{}',{status:429}));
+  await assert.rejects(
+    ()=>providers.generate({providerId:'gemini',system:'s',data:{},maxOutputTokens:100,deadline:Date.now()+25000}),
+    e=>Array.isArray(e.failures)&&e.failures.length===4&&e.failures.every(f=>f.endsWith('http_429'))
+  );
+  const empty=createProviders({GEMINI_API_KEY:'g'},async()=>new Response(JSON.stringify({candidates:[{content:{parts:[]}}]}),{status:200}));
+  await assert.rejects(
+    ()=>empty.generate({providerId:'gemini',system:'s',data:{},maxOutputTokens:100,deadline:Date.now()+25000}),
+    e=>e.failures.every(f=>f.endsWith(':empty'))
+  );
+  const tutor=createTutor({providers:{generate:async()=>{throw Object.assign(new Error('down'),{failures:['gemini:http_429']});}}});
+  const body=JSON.stringify({...vague,input:{kind:'start'}});
+  const plain=await tutor.handle(new Request('https://example.test/api/tutor/turn',{method:'POST',body}));
+  assert.equal(plain.status,502);
+  assert.equal((await plain.json()).debug,undefined);
+  const debugged=await tutor.handle(new Request('https://example.test/api/tutor/turn?debug=1',{method:'POST',body}));
+  assert.equal(debugged.status,502);
+  const d=await debugged.json();
+  assert.ok(d.debug.reasons.includes('gemini:http_429'));
+  assert.equal(d.debug.op,'start');
+});
+
+test('the brief falls back to Groq with a budget it can use',async()=>{
+  const seen=[];
+  const provider={id:'groq',model:'mock'};
+  const tutor=createTutor({providers:{generate:async options=>{
+    seen.push(options);
+    if(options.data.learnerRequest){
+      if(options.providerId==='gemini')throw Object.assign(new Error('no'),{failures:['gemini:http_429']});
+      return {reply:mockBrief,provider};
+    }
+    return {reply:startReply,provider};
+  }}});
+  const res=await tutor.handle(new Request('https://example.test/api/tutor/turn',{method:'POST',body:JSON.stringify({...vague,input:{kind:'start'}})}));
+  assert.equal(res.status,200);
+  const briefCalls=seen.filter(o=>o.data.learnerRequest);
+  assert.equal(briefCalls.length,2);
+  assert.equal(briefCalls[0].providerId,'gemini');
+  assert.equal(briefCalls[1].providerId,'groq');
+  assert.ok(briefCalls[1].maxOutputTokens>BRIEF_TOKENS);
+  assert.equal((await res.json()).state.topic,mockBrief.title);
+});

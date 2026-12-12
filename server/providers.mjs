@@ -11,6 +11,9 @@ export function createProviders(env, fetcher = fetch) {
     const chain = providerId === 'groq' ? [...groq,...google] : [...google,...groq];
     // A short call (the intent brief) tries one model and leaves the budget to the lesson.
     const candidates = limit > 0 ? chain.slice(0, limit) : chain;
+    // Why each candidate was skipped, kept for the debug flag only. Never sent
+    // to the browser, never logged with prompts, keys or upstream bodies.
+    const failures = [];
     for (let index=0;index<candidates.length;index++) {
       const p=candidates[index], remaining=deadline-Date.now();
       if (remaining < 500) break;
@@ -24,17 +27,20 @@ export function createProviders(env, fetcher = fetch) {
         const headers={'Content-Type':'application/json',...(isGoogle?{'x-goog-api-key':p.key}:{Authorization:`Bearer ${p.key}`})};
         const body=isGoogle ? {systemInstruction:{parts:[{text:system}]},contents:[{role:'user',parts:[{text:JSON.stringify(data)}]}],generationConfig:{responseMimeType:'application/json',maxOutputTokens,temperature:0.3}} : {model:p.model,messages:[{role:'system',content:system},{role:'user',content:JSON.stringify(data)}],response_format:{type:'json_object'},max_completion_tokens:maxOutputTokens,temperature:0.3};
         const res=await fetcher(url,{method:'POST',headers,body:JSON.stringify(body),signal:controller.signal});
-        if (!res.ok) continue;
+        if (!res.ok) { failures.push(`${p.id}:http_${res.status}`); continue; }
         const payload=await res.json();
         const raw=isGoogle ? payload.candidates?.[0]?.content?.parts?.filter(x=>!x.thought).map(x=>x.text||'').join('') : payload.choices?.[0]?.message?.content;
-        if (typeof raw!=='string') continue;
-        const reply=JSON.parse(raw);
-        if (!reply || typeof reply!=='object' || Array.isArray(reply)) continue;
+        if (typeof raw!=='string' || !raw.trim()) { failures.push(`${p.id}:empty`); continue; }
+        let reply;
+        try { reply=JSON.parse(raw); } catch { failures.push(`${p.id}:unparseable`); continue; }
+        if (!reply || typeof reply!=='object' || Array.isArray(reply)) { failures.push(`${p.id}:not_object`); continue; }
         return {reply,provider:{id:p.id,model:p.model}};
-      } catch { /* fail over without exposing keys, prompts or upstream errors */ }
+      } catch (e) { /* fail over without exposing keys, prompts or upstream errors */
+        failures.push(`${p.id}:${e?.name==='AbortError'?'timeout':'error'}`);
+      }
       finally {clearTimeout(timer);}
     }
-    throw new Error('No configured tutor provider returned a usable response.');
+    throw Object.assign(new Error('No configured tutor provider returned a usable response.'),{failures});
   }
   return {generate,available};
 }
