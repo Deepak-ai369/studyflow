@@ -5,10 +5,12 @@ export function createProviders(env, fetcher = fetch) {
   const googleKey = env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
   const groqKey = env.GROQ_API_KEY;
   const available = () => ({gemini:!!googleKey,groq:!!groqKey});
-  async function generate({providerId='gemini',system,data,maxOutputTokens,deadline=Date.now()+25000}) {
+  async function generate({providerId='gemini',system,data,maxOutputTokens,deadline=Date.now()+25000,limit=0}) {
     const google = googleKey ? GEMINI.map(model=>({id:'gemini',model,key:googleKey})) : [];
     const groq = groqKey ? [{id:'groq',model:GROQ,key:groqKey}] : [];
-    const candidates = providerId === 'groq' ? [...groq,...google] : [...google,...groq];
+    const chain = providerId === 'groq' ? [...groq,...google] : [...google,...groq];
+    // A short call (the intent brief) tries one model and leaves the budget to the lesson.
+    const candidates = limit > 0 ? chain.slice(0, limit) : chain;
     for (let index=0;index<candidates.length;index++) {
       const p=candidates[index], remaining=deadline-Date.now();
       if (remaining < 500) break;

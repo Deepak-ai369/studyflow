@@ -1,10 +1,13 @@
 // Replaces the tutor HTTP endpoint; keeps createTutor({providers, providerId}) -> {handle, routes}.
 import {createState,validState,validInput,operation,suitableReply,transition} from './learningState.mjs';
 import {buildTurnPrompt} from './promptBuilder.mjs';
+import {briefRequest,teachingBrief} from './brief.mjs';
 import {SYSTEM_PROMPT} from './systemPrompt.mjs';
 const BASE='/api/tutor';
 // The client sends a bounded recent conversation; the prompt builder windows it again.
 const HISTORY_MAX=12;
+// The intent call is short and must never eat the lesson's budget.
+const BRIEF_DEADLINE_MS=12000;
 const historyEntry=e=>!!e&&typeof e==='object'&&!Array.isArray(e)&&['student','tutor'].includes(e.role)&&typeof e.text==='string'&&e.text.trim().length>0&&e.text.length<=800;
 const json=(body,status=200,extra={})=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...extra}});
 async function readBody(request) {
@@ -15,6 +18,16 @@ async function readBody(request) {
     while(true){const {done,value:chunk}=await reader.read();if(done)break;size+=chunk.byteLength;if(size>100000){await reader.cancel();throw new Error('Request is too large.');}value+=decoder.decode(chunk,{stream:true});}
     value+=decoder.decode();return JSON.parse(value);
   } finally {reader.releaseLock();}
+}
+// The prompt layer: the learner's typed words become a brief before any lesson.
+// One model, one short call, and a deterministic template if it fails, so a
+// provider hiccup degrades to a plainer brief instead of blocking the lesson.
+async function composeBrief(providers,setup) {
+  try {
+    const request=briefRequest(setup);
+    const out=await providers.generate({providerId:'gemini',...request,deadline:Date.now()+BRIEF_DEADLINE_MS,limit:2});
+    return teachingBrief(setup,out?.reply);
+  } catch {return teachingBrief(setup,null);}
 }
 export function createTutor({providers,providerId='gemini'}) {
   if(typeof providers?.generate!=='function') throw new Error('Provider adapter must expose generate(options).');
@@ -30,12 +43,20 @@ export function createTutor({providers,providerId='gemini'}) {
       op=operation(state,input);
       if(body.providerId!==undefined && !['gemini','groq'].includes(body.providerId)) throw new Error('Unknown provider.');
     } catch(e){return json({error:e.message},400);}
+    let brief=null;
+    if (input.kind==='start') {
+      // The form sends the learner's sentence as the topic. Replace it with the
+      // brief's lesson name and goal before anything is taught.
+      const composed=await composeBrief(providers,{topic:state.topic,goal:state.goal,level:state.level,language:state.language});
+      brief=composed.brief;
+      state={...state,topic:composed.lesson.topic,goal:composed.lesson.goal};
+    }
     const deadline=Date.now()+40000;
     let result;
     try {
       for (let attempt=0;attempt<2;attempt++) {
         if(attempt && deadline-Date.now()<8000) break;
-        const prompt=buildTurnPrompt({state,input,repair:attempt>0,history:body.history});
+        const prompt=buildTurnPrompt({state,input,repair:attempt>0,history:body.history,brief});
         result=await providers.generate({providerId:body.providerId||providerId,system:`${SYSTEM_PROMPT}\n\n${prompt.phaseText}`,data:prompt.data,maxOutputTokens:prompt.maxOutputTokens,deadline});
         if(suitableReply(op,result.reply)) {
           const response=transition(state,input,op,result.reply);

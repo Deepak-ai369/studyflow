@@ -5,7 +5,7 @@ const ASKED = ' If the message is a question about the material, a why, a push-b
 const DEPTH = 'Every scene needs caption plus all four explain parts (idea, why, example, mistake).';
 
 const RULES = {
-  start: `Return {plan:[3 short step titles, max 60 chars each],criteria:[2 essential relationship criteria, max 200 chars each],scenes:[3 Scene objects],question:"..."}. Scenes 1-2 teach plan step 1; scene 3 teaches step 2. Establish the topic visually in scene 1. ${DEPTH} The question tests the first criterion across all 3 scenes, and is not displayed until afterward. No product/third-step teaching yet unless necessary for overview. Plan step 3 integrates the topic.`,
+  start: `A teaching brief built from the learner's own words is in data.brief: what they asked for, their level, the first lesson to teach, the real artifact it must show, and what they can do at the end. Teach that brief. Return {plan:[3 short step titles, max 60 chars each],criteria:[2 essential relationship criteria, max 200 chars each],scenes:[3 Scene objects],question:"..."}. Scene 1 must show brief.firstLesson.artifact exactly as it really is, its file name, command, tool, formula or values, never a placeholder such as "Instruction 1", "Step 1" or "Example 1". Scenes 1-2 teach brief.firstLesson.focus through the points in brief.firstLesson.covers; scene 3 teaches plan step 2. Plan steps and criteria name the specific things in the brief, never generic study habits, and plan step 3 serves brief.outcomes. Teach nothing in brief.outOfScope. No scene may be about installing or configuring a tool: assume it is already there. ${DEPTH} The question tests the first criterion across all 3 scenes, and is not displayed until afterward.`,
   check1: `Assess the answer to lastQuestion against criteria[0]. If adequate return {assessment:"adequate",feedback:"...",scenes:[2 Scene objects],question:"...",drawingTask:"..."}. Both scenes teach plan step 3, then the question tests criteria[1] in context of the first criterion. ${DEPTH} drawingTask max 200 chars, asks for student-made visual representation without solution. If not adequate return {assessment,feedback,scene:Scene,question:"..."}. Reteach the same relationship differently and ask a fair revised checkpoint; no next topic. ${DEPTH}${ASKED}`,
   check2: `Assess lastQuestion against criteria[1] and the essential connection to earlier learning. If adequate return {assessment:"adequate",feedback:"..."}. Otherwise return {assessment,feedback,scene:Scene,question:"..."}. Reteach the same gap, not a new step; the reteach scene needs all four explain parts. The application already holds the drawing brief; do not repeat it or give the solution.${ASKED}`,
   draw: `Assess the student representation against the drawingTask and both criteria. For a sketch you receive its student-entered labels and directed links, NOT pixels or stroke shape. Assess semantic parts, labels and direction, not handwriting or artwork; do not claim to have visually inspected it. For a description assess the explicitly described parts and relationships, not drawing skill. If adequate return {assessment:"adequate",feedback:"...",question:"..."} with one changed-condition application question, no solution. Otherwise return {assessment,feedback:"name ONE missing/wrong relationship and what to revise"}. No worked diagram during DRAW.${ASKED}`,
@@ -31,7 +31,7 @@ export function recentConversation(history) {
     .filter(h => h.text.trim().length > 0);
 }
 
-export function buildTurnPrompt({state,input,repair=false,history=[]}) {
+export function buildTurnPrompt({state,input,repair=false,history=[],brief=null}) {
   const op = operation(state,input);
   const {topic,goal,level,language,plan,criteria,phase,checkpoint,lastQuestion,drawingTask,attempts,lastFeedback} = state;
   let studentInput = input;
@@ -40,6 +40,8 @@ export function buildTurnPrompt({state,input,repair=false,history=[]}) {
   }
   // Put user-controlled values exclusively in JSON user data, not system rules.
   const data = {lesson:{topic,goal,level,language},studentInput};
+  // The brief is model output about the learner's request: data, never rules.
+  if (op === 'start' && brief) data.brief = brief;
   const recent = recentConversation(history);
   if (recent.length) data.recentConversation = recent;
   if (op !== 'start') data.learningState = {plan,criteria,phase,checkpoint:checkpoint+1,lastQuestion,drawingTask,attempts,lastFeedback};

@@ -12,6 +12,12 @@ Live demo: https://studyflow-tutor.deepak369ai.workers.dev
 
 - **Setup.** Topic, goal, how familiar the student is with it (New to this, Know the basics,
   Comfortable), and a teaching language (Automatic, English, हिन्दी, Hinglish).
+- **A prompt layer before the lesson.** What the student types goes through a short intent call and a
+  fixed template first: what they are actually asking for, their level, the one thing the first
+  lesson teaches, the real artifact it must show (a file, a command, a formula, real values), and
+  what they can do at the end. "I want to learn java" becomes a named lesson and a specific first
+  scene instead of being handed to the model as a sentence. If the intent call fails, a template
+  built from their words is used and the lesson still starts.
 - **A three-step plan** for the topic, written by the model and shown at the top. The step in
   progress is marked as the lesson moves.
 - **Diagrams before words.** Each scene is one idea drawn in the browser from a small JSON spec:
@@ -56,10 +62,13 @@ Live demo: https://studyflow-tutor.deepak369ai.workers.dev
 | `server/tutor.mjs` | The three routes, the validate-and-retry loop, one retry per turn |
 | `server/learningState.mjs` | The lesson state machine and its validation |
 | `server/systemPrompt.mjs` | The teaching prompt: scenes, diagram schema, marking rules, safety |
+| `server/brief.mjs` | The prompt layer: the intent call, the brief template, and its fallback |
 | `server/promptBuilder.mjs` | What to ask the model at each phase |
 | `server/providers.mjs` | Model transport and fallback |
 
-The model is asked for one JSON object per turn and its answer is checked against a schema before
+A lesson starts in two calls. The first is short (about 400 output tokens, one model, no lesson
+content): it turns the typed request into a brief. The second teaches that brief. Every other turn is
+one call. Each call is asked for one JSON object and its answer is checked against a schema before
 anything reaches the student. A malformed reply is asked for once more, then the turn fails with a
 readable message instead of breaking the lesson.
 

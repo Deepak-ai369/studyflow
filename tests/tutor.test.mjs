@@ -5,6 +5,7 @@ import {createState,validState,validDiagram,validExplain,suitableReply,transitio
 import {buildTurnPrompt,HISTORY_WINDOW,HISTORY_TEXT} from '../server/promptBuilder.mjs';
 import {createTutor} from '../server/tutor.mjs';
 import {createProviders} from '../server/providers.mjs';
+import {BRIEF_LIMITS,BRIEF_TOKENS,validBrief,normaliseBrief,fallbackBrief,briefRequest} from '../server/brief.mjs';
 import worker from '../worker.mjs';
 
 const explain={
@@ -17,6 +18,18 @@ const diagram={layout:'focus',nodes:[{id:'leaf',kind:'leaf',label:'Leaf'},{id:'w
 const scene={caption:'Water reaches the leaf.',explain,diagram};
 const startReply={plan:['Ingredients','Energy','Products'],criteria:['Explains inputs','Explains transformation'],scenes:[scene,scene,scene],question:'What enters the leaf?'};
 const setup={topic:'Photosynthesis',goal:'Understand plant food',level:'New to this',language:'en'};
+const vague={topic:'I want to learn java',goal:'Understand the idea',level:'New to this',language:'en'};
+// What the intent call returns for a vague wish: a real lesson, not the sentence.
+const mockBrief={
+  title:'Your first Java program',
+  goal:'Write, compile and run one Java file and explain each part.',
+  subject:'Java',
+  learnerWants:'to start learning Java',
+  priorKnowledge:'no Java yet',
+  firstLesson:{focus:'how a .java file becomes a running program',covers:['the class and main method','javac compiles the file','java runs the class'],artifact:'Main.java, javac Main.java, java Main'},
+  outcomes:['write a file with main','compile with javac','run and read the output'],
+  outOfScope:['Spring','collections']
+};
 const answer={kind:'answer',text:'Water enters through the roots.'};
 const pass1={assessment:'adequate',feedback:'Correct relationship.',scenes:[scene,scene],question:'How does light help the plant make food?',drawingTask:'Draw the plant food-making process.'};
 const fail={assessment:'partial',feedback:'One relationship is missing.',scene,question:'Where does water enter?'};
@@ -178,6 +191,7 @@ test('the endpoint forwards bounded history and rejects a malformed one',async()
   const tutor=createTutor({
     providers:{
       generate:async options=>{
+        if(options.data.learnerRequest)return {reply:mockBrief,provider:{id:'gemini',model:'mock'}};
         seen=options;
         const op=options.data.studentInput.kind;
         return {reply:op==='doubt'?{answer:doubtAnswer}:startReply,provider:{id:'gemini',model:'mock'}};
@@ -290,10 +304,11 @@ test('HTTP endpoint repairs malformed model reply and does not mutate rejected s
   const provider={id:'gemini',model:'mock'};
   const tutor=createTutor({
     providers:{
-      generate:async()=>({
-        reply:++calls===1?{bad:true}:startReply,
-        provider
-      })
+      generate:async(options)=>{
+        // The intent call comes first and is not part of the repair count.
+        if(options.data.learnerRequest)return {reply:mockBrief,provider};
+        return {reply:++calls===1?{bad:true}:startReply,provider};
+      }
     }
   });
   const req=new Request('https://example.test/api/tutor/turn',{
@@ -363,4 +378,92 @@ test('Worker rate limiter uses IP, returns 429 or fails closed',async()=>{
     {ASSETS:{fetch:async()=>new Response('app')}}
   );
   assert.equal(await assets.text(),'app');
+});
+
+// The prompt layer: a typed wish becomes a brief before any lesson is generated.
+test('a vague request is turned into a teaching brief before the lesson',async()=>{
+  const seen=[];
+  const provider={id:'gemini',model:'mock'};
+  const tutor=createTutor({providers:{generate:async options=>{
+    seen.push(options);
+    if(options.data.learnerRequest)return {reply:mockBrief,provider};
+    if(options.data.studentInput.kind==='doubt')return {reply:{answer:doubtAnswer},provider};
+    return {reply:startReply,provider};
+  }}});
+  const res=await tutor.handle(new Request('https://example.test/api/tutor/turn',{
+    method:'POST',
+    body:JSON.stringify({...vague,input:{kind:'start'}})
+  }));
+  assert.equal(res.status,200);
+  const data=await res.json();
+  // Two calls: the short intent call, then the lesson call that teaches the brief.
+  assert.equal(seen.length,2);
+  assert.equal(seen[0].data.learnerRequest.words,vague.topic);
+  assert.equal(seen[0].data.learnerRequest.level,vague.level);
+  assert.ok(seen[0].maxOutputTokens<=BRIEF_TOKENS);
+  assert.ok(!JSON.stringify(seen[0].data).includes('scene'));
+  // The lesson call is taught the brief, not the raw sentence.
+  assert.equal(seen[1].data.lesson.topic,mockBrief.title);
+  assert.equal(seen[1].data.lesson.goal,mockBrief.goal);
+  assert.equal(seen[1].data.brief.firstLesson.artifact,mockBrief.firstLesson.artifact);
+  assert.equal(seen[1].data.brief.learnerWords,vague.topic);
+  assert.ok(seen[1].system.includes('data.brief'));
+  assert.ok(!seen[1].system.includes(vague.topic));
+  // The learner's own words never become the lesson title.
+  assert.equal(data.state.topic,mockBrief.title);
+  assert.notEqual(data.state.topic,vague.topic);
+  assert.ok(validState(data.state));
+  // A later turn does not pay for the intent call again.
+  const later=await tutor.handle(new Request('https://example.test/api/tutor/turn',{
+    method:'POST',
+    body:JSON.stringify({state:data.state,input:doubt})
+  }));
+  assert.equal(later.status,200);
+  assert.equal(seen.length,3);
+  assert.equal(seen[2].data.brief,undefined);
+});
+
+test('the lesson still starts when the intent call fails',async()=>{
+  const provider={id:'gemini',model:'mock'};
+  const tutor=createTutor({providers:{generate:async options=>{
+    if(options.data.learnerRequest)throw new Error('intent unavailable');
+    return {reply:startReply,provider};
+  }}});
+  const res=await tutor.handle(new Request('https://example.test/api/tutor/turn',{
+    method:'POST',
+    body:JSON.stringify({...vague,input:{kind:'start'}})
+  }));
+  assert.equal(res.status,200);
+  const data=await res.json();
+  assert.ok(validState(data.state));
+  // The template fallback still names a subject and a lesson, never the wish.
+  assert.ok(!/^i want/i.test(data.state.topic));
+  assert.ok(data.state.topic.includes('Java'));
+  assert.notEqual(data.state.goal,'Understand the idea');
+});
+
+test('the brief is validated and clamped before it reaches a prompt',()=>{
+  assert.ok(validBrief(mockBrief));
+  assert.ok(!validBrief(null));
+  assert.ok(!validBrief({title:'x',goal:'y'}));
+  assert.ok(!validBrief({title:'x',goal:'y',firstLesson:{focus:'z',covers:['only one']}}));
+  const long='x'.repeat(500);
+  const b=normaliseBrief(setup,{title:long,goal:long,subject:long,learnerWants:long,priorKnowledge:long,firstLesson:{focus:long,covers:[long,long,long,'extra'],artifact:long},outcomes:[long,long,long,long],outOfScope:[long,long,long]});
+  assert.ok(b.title.length<=BRIEF_LIMITS.title);
+  assert.ok(b.goal.length<=BRIEF_LIMITS.goal);
+  assert.ok(b.firstLesson.focus.length<=BRIEF_LIMITS.focus);
+  assert.equal(b.firstLesson.covers.length,3);
+  assert.ok(b.firstLesson.covers.every(c=>c.length<=BRIEF_LIMITS.cover));
+  assert.equal(b.outcomes.length,3);
+  assert.equal(b.outOfScope.length,2);
+  assert.equal(b.source,'intent');
+  // No newlines survive into a field the state validator would reject.
+  assert.ok(!/[\r\n]/.test(normaliseBrief(setup,{...mockBrief,title:'a\nb'}).title));
+  // A rejected brief falls back to the template, not to the raw sentence.
+  assert.equal(normaliseBrief(setup,null).source,'fallback');
+  const f=fallbackBrief(vague);
+  assert.ok(!/^i want/i.test(f.title));
+  assert.equal(f.subject,'Java');
+  assert.equal(briefRequest(vague).data.learnerRequest.words,vague.topic);
+  assert.equal(briefRequest(vague).maxOutputTokens,BRIEF_TOKENS);
 });
