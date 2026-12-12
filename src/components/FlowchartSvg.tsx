@@ -57,21 +57,28 @@ function wrap(s:string,max:number):string[]{
 function Label({value,x,y,size=18,max=17,anchor='middle',color=ink,halo=false}:{value:string;x:number;y:number;size?:number;max?:number;anchor?:'middle'|'start';color?:string;halo?:boolean}){
   return <text x={x} y={y} textAnchor={anchor} fontSize={size} fill={color} stroke={halo?paper:undefined} strokeWidth={halo?5:undefined} strokeLinejoin="round" paintOrder="stroke" fontWeight={500}>{wrap(value,max).map((line,i)=><tspan key={i} x={x} dy={i?size*1.13:0}>{line}</tspan>)}</text>;
 }
+// A single long word (System.out.println) used to be chopped mid-word by wrap().
+// Pick a type size and wrap width from the longest word instead, so it stays whole.
+function fit(value:string,base=20){
+  const longest=Math.max(...value.split(/\s+/u).map(w=>Array.from(w).length),1);
+  const size=longest>19?16:longest>15?17:base;
+  return {size,max:Math.max(12,Math.min(longest,21))};
+}
 function layout(d:SemanticDiagram):{width:number;height:number;positions:P[]}{
   const n=d.nodes.length;
   if(d.layout==='sequence')return {width:440,height:n*150+10,positions:d.nodes.map((_,i)=>({x:105,y:70+i*150}))};
   if(d.layout==='compare')return {width:500,height:230,positions:[{x:135,y:76},{x:365,y:76}]};
   if(d.layout==='cycle')return {width:560,height:430,positions:n===3?[{x:280,y:70},{x:430,y:270},{x:130,y:270}]:[{x:125,y:70},{x:435,y:70},{x:435,y:270},{x:125,y:270}]};
-  if(n===2)return {width:500,height:250,positions:[{x:345,y:100},{x:125,y:100}]};
-  const satellites=n===3?[{x:100,y:80},{x:500,y:80}]:n===4?[{x:100,y:80},{x:500,y:80},{x:100,y:420}]:[{x:100,y:80},{x:500,y:80},{x:100,y:420},{x:500,y:420}];
-  return {width:600,height:n===3?390:570,positions:[{x:300,y:n===3?230:245},...satellites]};
+  if(n===2)return {width:560,height:250,positions:[{x:375,y:100},{x:145,y:100}]};
+  const satellites=n===3?[{x:118,y:76},{x:562,y:76}]:n===4?[{x:118,y:76},{x:562,y:76},{x:118,y:424}]:[{x:118,y:76},{x:562,y:76},{x:118,y:424},{x:562,y:424}];
+  return {width:680,height:n===3?400:590,positions:[{x:340,y:n===3?238:250},...satellites]};
 }
 function edgeGeometry(a:P,b:P,vertical:boolean){
   const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy)||1,ux=dx/len,uy=dy/len;
   const pad=vertical?50:Math.min(83/Math.max(Math.abs(ux),.01),74/Math.max(Math.abs(uy),.01),len*.34);
   const start={x:a.x+ux*pad,y:a.y+uy*pad},end={x:b.x-ux*pad,y:b.y-uy*pad};
   const bend=vertical?2:5,m={x:(start.x+end.x)/2-uy*bend,y:(start.y+end.y)/2+ux*bend};
-  return {path:`M${start.x} ${start.y}Q${m.x} ${m.y} ${end.x} ${end.y}`,label:vertical?{x:m.x+18,y:m.y+5}:{x:m.x-uy*15,y:m.y+ux*15-4}};
+  return {path:`M${start.x} ${start.y}Q${m.x} ${m.y} ${end.x} ${end.y}`,label:vertical?{x:m.x+18,y:m.y+5}:{x:m.x-uy*22,y:m.y+ux*22-6}};
 }
 
 export function FlowchartSvg({diagram}:{diagram:Diagram}){
@@ -117,8 +124,8 @@ export function FlowchartSvg({diagram}:{diagram:Diagram}){
           <g transform={`translate(${p.x} ${p.y})`}><Glyph kind={node.kind} label={node.label}/></g>
           {vertical?<><Label value={node.label} x={180} y={p.y-8} size={21} max={21} anchor="start"/>
             {node.note&&<Label value={node.note} x={180} y={p.y+42} size={16} max={24} anchor="start" color="#647267"/>}
-          </>:<><Label value={node.label} x={p.x} y={p.y+60} size={20} max={17}/>
-            {node.note&&<Label value={node.note} x={p.x} y={p.y+103} size={15} max={23} color="#647267"/>}
+          </>:<><Label value={node.label} x={p.x} y={p.y+66} {...fit(node.label)}/>
+            {node.note&&<Label value={node.note} x={p.x} y={p.y+108} size={15} max={23} color="#647267"/>}
           </>}
         </g>;
       })}
